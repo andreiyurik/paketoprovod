@@ -1,0 +1,176 @@
+set -eu
+
+LAB_IFACE="br-lab"
+LAB_IP="10.77.0.1"
+LAB_ROOT="/mnt/lab"
+RAW_DIR="$LAB_ROOT/pcap_raw"
+DEC_DIR="$LAB_ROOT/pcap_decrypted"
+CERT_DIR="$LAB_ROOT/certs"
+RUN_DIR="$LAB_ROOT/run"
+POLAR_BIN="$LAB_ROOT/bin/PolarProxy"
+TCPDUMP_PID_FILE="$RUN_DIR/tcpdump.pid"
+POLAR_PID_FILE="$RUN_DIR/polarproxy.pid"
+NFT_TABLE="paketoprovod"
+NFT_TRACE_TABLE="paketoprovod_trace"
+
+ensure_runtime_dirs() {
+    mkdir -p "$RAW_DIR" "$DEC_DIR" "$CERT_DIR" "$RUN_DIR"
+}
+
+stop_pid_file() {
+    pid_file="$1"
+    if [ -f "$pid_file" ]; then
+        pid="$(cat "$pid_file")"
+        kill "$pid" 2>/dev/null || true
+        rm -f "$pid_file"
+    fi
+}
+
+start_raw_capture() {
+    target_filter="${1:-}"
+    ensure_runtime_dirs
+    stop_pid_file "$TCPDUMP_PID_FILE"
+    ts="$(date +%Y%m%d_%H%M%S)"
+    pcap_out="$RAW_DIR/wire_${ts}.pcap"
+    if [ -n "$target_filter" ]; then
+        tcpdump -i "$LAB_IFACE" -nn -U -C 25 -W 12 -w "$pcap_out" "host $target_filter and not port 22 and not port 57012" >/dev/null 2>&1 &
+    else
+        tcpdump -i "$LAB_IFACE" -nn -U -C 25 -W 12 -w "$pcap_out" "not port 22 and not port 57012" >/dev/null 2>&1 &
+    fi
+    echo "$!" > "$TCPDUMP_PID_FILE"
+    echo "Raw wire capture started: $pcap_out (PID $(cat "$TCPDUMP_PID_FILE"))"
+}
+
+start_polarproxy_daemon() {
+    ensure_runtime_dirs
+    stop_pid_file "$POLAR_PID_FILE"
+    "$POLAR_BIN" \
+        -p 10443,80,443 \
+        -x "$CERT_DIR/polarproxy_root_ca.cer" \
+        --certhttp 10080 \
+        -w "$DEC_DIR/" \
+        --pcapoverip 57012 \
+        --terminate >/dev/null 2>&1 &
+    echo "$!" > "$POLAR_PID_FILE"
+    echo "PolarProxy started on :10443, CA server on http://${LAB_IP}:10080/polarproxy.cer, PCAP-over-IP on :57012"
+}
+
+enable_mitm_nftables() {
+    target_ip="${1:-}"
+    nft delete table inet "$NFT_TABLE" 2>/dev/null || true
+    nft add table inet "$NFT_TABLE"
+    nft add chain inet "$NFT_TABLE" prerouting '{ type nat hook prerouting priority dstnat; policy accept; }'
+    nft add chain inet "$NFT_TABLE" forward '{ type filter hook forward priority filter; policy accept; }'
+
+    if [ -n "$target_ip" ]; then
+        nft add rule inet "$NFT_TABLE" forward iifname "$LAB_IFACE" ip saddr "$target_ip" udp dport 443 counter reject
+        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" ip saddr "$target_ip" ip daddr != "$LAB_IP" tcp dport 443 counter redirect to :10443
+    else
+        nft add rule inet "$NFT_TABLE" forward iifname "$LAB_IFACE" udp dport 443 counter reject
+        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" ip daddr != "$LAB_IP" tcp dport 443 counter redirect to :10443
+    fi
+}
+
+disable_mitm_nftables() {
+    nft delete table inet "$NFT_TABLE" 2>/dev/null || true
+}
+
+enable_chaos_netem() {
+    delay_ms="${1:-120}"
+    jitter_ms="${2:-25}"
+    loss_pct="${3:-3}"
+    tc qdisc del dev "$LAB_IFACE" root 2>/dev/null || true
+    tc qdisc add dev "$LAB_IFACE" root netem delay "${delay_ms}ms" "${jitter_ms}ms" distribution normal loss "${loss_pct}%"
+    tc qdisc show dev "$LAB_IFACE"
+}
+
+disable_chaos_netem() {
+    tc qdisc del dev "$LAB_IFACE" root 2>/dev/null || true
+    tc qdisc show dev "$LAB_IFACE"
+}
+
+enable_kernel_trace() {
+    target_ip="${1:-}"
+    nft delete table inet "$NFT_TRACE_TABLE" 2>/dev/null || true
+    nft add table inet "$NFT_TRACE_TABLE"
+    nft add chain inet "$NFT_TRACE_TABLE" trace_pre '{ type filter hook prerouting priority -300; policy accept; }'
+    if [ -n "$target_ip" ]; then
+        nft add rule inet "$NFT_TRACE_TABLE" trace_pre iifname "$LAB_IFACE" ip saddr "$target_ip" counter meta nftrace set 1
+    else
+        nft add rule inet "$NFT_TRACE_TABLE" trace_pre iifname "$LAB_IFACE" counter meta nftrace set 1
+    fi
+    echo "Kernel nftrace enabled. Run: nft monitor trace"
+}
+
+disable_kernel_trace() {
+    nft delete table inet "$NFT_TRACE_TABLE" 2>/dev/null || true
+}
+
+show_status() {
+    echo "=== Processes ==="
+    if [ -f "$TCPDUMP_PID_FILE" ]; then
+        echo "tcpdump PID: $(cat "$TCPDUMP_PID_FILE")"
+    else
+        echo "tcpdump: stopped"
+    fi
+    if [ -f "$POLAR_PID_FILE" ]; then
+        echo "PolarProxy PID: $(cat "$POLAR_PID_FILE")"
+    else
+        echo "PolarProxy: stopped"
+    fi
+    echo "=== nftables ($NFT_TABLE) ==="
+    nft list table inet "$NFT_TABLE" 2>/dev/null || echo "inactive"
+    echo "=== nftables ($NFT_TRACE_TABLE) ==="
+    nft list table inet "$NFT_TRACE_TABLE" 2>/dev/null || echo "inactive"
+    echo "=== tc qdisc ($LAB_IFACE) ==="
+    tc qdisc show dev "$LAB_IFACE" 2>/dev/null || echo "none"
+    echo "=== USB Storage ($LAB_ROOT) ==="
+    df -h "$LAB_ROOT" 2>/dev/null || echo "not mounted"
+}
+
+stop_all() {
+    stop_pid_file "$TCPDUMP_PID_FILE"
+    stop_pid_file "$POLAR_PID_FILE"
+    disable_mitm_nftables
+    disable_kernel_trace
+    disable_chaos_netem
+    echo "All lab captures, MITM redirects, traces, and netem rules stopped."
+}
+
+cmd="${1:-status}"
+shift || true
+
+case "$cmd" in
+    status)
+        show_status
+        ;;
+    passive)
+        disable_mitm_nftables
+        stop_pid_file "$POLAR_PID_FILE"
+        start_raw_capture "${1:-}"
+        ;;
+    mitm)
+        start_raw_capture "${1:-}"
+        start_polarproxy_daemon
+        enable_mitm_nftables "${1:-}"
+        ;;
+    chaos)
+        enable_chaos_netem "${1:-120}" "${2:-25}" "${3:-3}"
+        ;;
+    chaos-off)
+        disable_chaos_netem
+        ;;
+    trace-on)
+        enable_kernel_trace "${1:-}"
+        ;;
+    trace-off)
+        disable_kernel_trace
+        ;;
+    stop)
+        stop_all
+        ;;
+    *)
+        echo "Usage: lab-ctl {status|passive [ip]|mitm [ip]|chaos [delay_ms] [jitter_ms] [loss_pct]|chaos-off|trace-on [ip]|trace-off|stop}"
+        exit 1
+        ;;
+esac

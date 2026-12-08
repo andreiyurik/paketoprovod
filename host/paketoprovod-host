@@ -1,0 +1,71 @@
+set -eu
+
+DEFAULT_ROUTER="root@192.168.8.1"
+DEFAULT_IFACE="br-lab"
+LOCAL_CAPTURES_DIR="./captures"
+
+deploy_to_router() {
+    router="${1:-$DEFAULT_ROUTER}"
+    ssh "$router" "mkdir -p /root/paketoprovod"
+    scp router/setup-usb-storage.sh router/setup-lab-network.sh router/install-polarproxy.sh router/lab-ctl "$router:/root/paketoprovod/"
+    ssh "$router" "cp /root/paketoprovod/lab-ctl /usr/bin/lab-ctl && chmod +x /usr/bin/lab-ctl /root/paketoprovod/*.sh"
+    echo "Deployed paketoprovod scripts to $router (/usr/bin/lab-ctl ready)"
+}
+
+stream_live_raw_to_wireshark() {
+    router="${1:-$DEFAULT_ROUTER}"
+    iface="${2:-$DEFAULT_IFACE}"
+    filter="${3:-not port 22 and not port 57012}"
+    ssh "$router" "tcpdump -i $iface -nn -U -s0 -w - '$filter'" | wireshark -k -i -
+}
+
+stream_live_decrypted_to_wireshark() {
+    router_ip="${1:-192.168.8.1}"
+    nc "$router_ip" 57012 | wireshark -k -i -
+}
+
+pull_captures_from_router() {
+    router="${1:-$DEFAULT_ROUTER}"
+    ts="$(date +%Y%m%d_%H%M%S)"
+    dest="$LOCAL_CAPTURES_DIR/$ts"
+    mkdir -p "$dest/raw" "$dest/decrypted" "$dest/logs" "$dest/certs"
+    scp -r "$router:/mnt/lab/pcap_raw/*" "$dest/raw/" 2>/dev/null || true
+    scp -r "$router:/mnt/lab/pcap_decrypted/*" "$dest/decrypted/" 2>/dev/null || true
+    scp -r "$router:/mnt/lab/logs/*" "$dest/logs/" 2>/dev/null || true
+    scp -r "$router:/mnt/lab/certs/*" "$dest/certs/" 2>/dev/null || true
+    echo "Pulled captures into $dest"
+    ls -la "$dest/raw" "$dest/decrypted" "$dest/logs"
+}
+
+inject_tls_keylog_into_pcapng() {
+    raw_pcap="$1"
+    keylog_file="$2"
+    output_pcapng="${3:-${raw_pcap%.pcap}_decrypted.pcapng}"
+    editcap --inject-secrets "tls,$keylog_file" "$raw_pcap" "$output_pcapng"
+    echo "Created self-contained decrypted capture: $output_pcapng"
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    deploy)
+        deploy_to_router "${1:-$DEFAULT_ROUTER}"
+        ;;
+    live-raw)
+        stream_live_raw_to_wireshark "${1:-$DEFAULT_ROUTER}" "${2:-$DEFAULT_IFACE}" "${3:-not port 22 and not port 57012}"
+        ;;
+    live-decrypted)
+        stream_live_decrypted_to_wireshark "${1:-192.168.8.1}"
+        ;;
+    pull)
+        pull_captures_from_router "${1:-$DEFAULT_ROUTER}"
+        ;;
+    inject-keys)
+        inject_tls_keylog_into_pcapng "$1" "$2" "${3:-}"
+        ;;
+    *)
+        echo "Usage: host/paketoprovod-host {deploy [root@ip]|live-raw [root@ip] [iface] [filter]|live-decrypted [router_ip]|pull [root@ip]|inject-keys <raw.pcap> <sslkeys.log> [out.pcapng]}"
+        exit 1
+        ;;
+esac

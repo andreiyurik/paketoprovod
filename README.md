@@ -1,0 +1,100 @@
+# Пакетопровод (`paketoprovod`)
+
+> **«Через этот дуршлаг ни один SYN не проскочит незамеченным»**
+
+Образовательная сетевая станция и анализатор трафика на базе роутера **GL.iNet Beryl AX (GL-MT3000, OpenWrt ARM64)** + **USB 2.0 флешки**, интегрированная с **Wireshark** и **OpenCode + REA (Reverse Engineer Anything)**.
+
+---
+
+## Архитектура стенда
+
+Чтобы домашний интернет не страдал от экспериментов, роутер делится на две зоны:
+* **Основная сеть (`192.168.8.0/24`)** — работает как обычно.
+* **Лабораторная зона `Beryl-Lab` (`br-lab`, `10.77.0.1/24`)** — отдельный Wi-Fi SSID для подопытных устройств (смартфона, ноутбука, VM), где мы включаем запись дампов, эмуляцию потерь пакетов (`tc netem`), трассировку ядра (`nftables nftrace`) и прозрачную дешифровку TLS (`PolarProxy`).
+
+```text
+[Подопытное устройство]
+        │  Wi-Fi: Beryl-Lab (10.77.0.0/24)
+        ▼
+┌──────────────────────────────────────────────────────────┐
+│ GL.iNet Beryl AX (MT7981B ARM64, 512 MB RAM)             │
+│                                                          │
+│  br-lab (10.77.0.1)                                      │
+│    ├── tcpdump (кольцевой буфер) ──► /mnt/lab/pcap_raw/  │
+│    ├── dnsmasq (лог DNS + DHCP)  ──► /mnt/lab/logs/      │
+│    ├── tc netem (delay/jitter/loss)                      │
+│    ├── nftables nftrace (рентген цепочек ядра и NAT)     │
+│    └── nftables redirect TCP 443 + block UDP 443 (QUIC)  │
+│             │                                            │
+│             ▼                                            │
+│        PolarProxy (:10443) ──► /mnt/lab/pcap_decrypted/  │
+│             │                  + Live stream (:57012)    │
+└─────────────┼────────────────────────────────────────────┘
+              │
+              ▼  SSH / PCAP-over-IP / SCP
+┌──────────────────────────────────────────────────────────┐
+│ Рабочая станция (Linux)                                  │
+│  ├── Wireshark / TShark (живой просмотр и графы потоков) │
+│  ├── editcap (вшивание SSLKEYLOGFILE в .pcapng)          │
+│  └── OpenCode + REA (inspect_pcap_capture / packet_...)  │
+└──────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Структура репозитория
+
+* `router/setup-usb-storage.sh` — форматирование USB 2.0 флешки в `ext4` с `noatime,commit=30` (чтобы флешка не тормозила и не изнашивалась) и автомонтирование в `/mnt/lab`.
+* `router/setup-lab-network.sh` — создание изолированного моста `br-lab` (`10.77.0.1/24`), точки доступа `Beryl-Lab`, DHCP-сервера и детального лога DNS/DHCP.
+* `router/install-polarproxy.sh` — загрузка статического ARM64-бинарника `PolarProxy` в `/mnt/lab/bin/PolarProxy`.
+* `router/lab-ctl` — единый пульт управления режимами лаборатории на роутере (`/usr/bin/lab-ctl`).
+* `host/paketoprovod-host` — скрипт для твоего ПК (деплой на роутер, живой стрим в Wireshark, скачивание дампов, вшивание `SSLKEYLOGFILE` в `.pcapng`).
+* `labs/` — практикум из 6 пошаговых лабораторных работ (от L2 ARP/DHCP до дешифровки TLS 1.3 и QUIC).
+
+---
+
+## Быстрый старт
+
+### 1. Деплой скриптов на Beryl AX
+```sh
+sh host/paketoprovod-host deploy root@192.168.8.1
+```
+
+### 2. Первичная инициализация флешки и учебной сети на роутере
+```sh
+ssh root@192.168.8.1 "sh /root/paketoprovod/setup-usb-storage.sh /dev/sda1"
+ssh root@192.168.8.1 "sh /root/paketoprovod/setup-lab-network.sh Beryl-Lab paketoprovod123"
+ssh root@192.168.8.1 "sh /root/paketoprovod/install-polarproxy.sh"
+```
+
+### 3. Управление режимами (`lab-ctl` на роутере)
+
+| Команда | Что делает |
+| :--- | :--- |
+| `lab-ctl status` | Показывает статус `tcpdump`, `PolarProxy`, правил `nftables`, `tc netem` и место на USB-флешке |
+| `lab-ctl passive [ip]` | Включает пассивную запись сырого трафика с `br-lab` в `/mnt/lab/pcap_raw/` (кольцевой буфер 12×25 МБ) |
+| `lab-ctl mitm [ip]` | Включает запись сырого трафика + прозрачную дешифровку HTTPS через `PolarProxy` (с блокировкой QUIC UDP 443) |
+| `lab-ctl chaos 120 30 4` | Эмулирует задержку `120±30 мс` и потерю `4%` пакетов на `br-lab` через `tc netem` |
+| `lab-ctl chaos-off` | Отключает эмуляцию плохой сети |
+| `lab-ctl trace-on [ip]` | Включает ядерную трассировку пакетов `nftrace` для просмотра через `nft monitor trace` |
+| `lab-ctl stop` | Останавливает все захваты и полностью очищает временные правила `nftables` и `tc netem` |
+
+### 4. Работа с ПК (`host/paketoprovod-host`)
+
+| Команда | Что делает |
+| :--- | :--- |
+| `sh host/paketoprovod-host live-raw` | Открывает Wireshark на ПК с живым потоком сырого трафика с интерфейса `br-lab` по SSH |
+| `sh host/paketoprovod-host live-decrypted` | Открывает Wireshark на ПК с живым потоком **уже расшифрованного HTTPS** от `PolarProxy` (порт `57012`) |
+| `sh host/paketoprovod-host pull` | Скачивает все дампы (`raw`, `decrypted`, `dns_dhcp.log`) с флешки роутера в `./captures/<timestamp>/` |
+| `sh host/paketoprovod-host inject-keys <raw.pcap> <sslkeys.log>` | Вшивает ключи `SSLKEYLOGFILE` внутрь `.pcapng` для дешифровки TLS 1.3 и HTTP/3 (QUIC) без MITM |
+
+---
+
+## Практикум (Лабораторные работы)
+
+1. **[Лаба 1 (L2/L3): Рождение устройства в сети](labs/01-l2-arp-dhcp-wifi.md)** — ARP Probe, DHCP 4-way handshake, DHCP Fingerprinting (Option 55), ICMPv6 SLAAC/NDP.
+2. **[Лаба 2 (DNS): Классический DNS против DoT, DoH и ECH](labs/02-dns-vs-doh-ech.md)** — сравнение UDP 53, TCP 853, DoH и записей `TYPE65 HTTPS` (SVCB + Encrypted Client Hello).
+3. **[Лаба 3 (L3/Firewall): Рентген ядра Linux и NAT](labs/03-nftables-nat-xray.md)** — живая трассировка `nft monitor trace` по цепочкам `prerouting → forward → postrouting (masquerade)`.
+4. **[Лаба 4 (L4): Физика TCP и QUIC под обстрелом (`tc netem`)](labs/04-tcp-physics-and-chaos.md)** — Window Scaling, Fast Retransmit, Duplicate ACK, SACK и сравнение устойчивости HTTP/2 (TCP) и HTTP/3 (QUIC) при потерях пакетов.
+5. **[Лаба 5 (L7 Passive): Дешифровка TLS 1.3 и QUIC без сертификатов (`SSLKEYLOGFILE`)](labs/05-tls-decryption-sslkeylog.md)** — захват на роутере + инъекция ключей `editcap --inject-secrets` в `.pcapng`.
+6. **[Лаба 6 (L7 Active MITM): Прозрачная дешифровка HTTPS на роутере (`PolarProxy`)](labs/06-transparent-mitm-polarproxy.md)** — блокировка QUIC, редирект TCP 443, сравнение шифрованного и расшифрованного PCAP бок о бок и детектирование Certificate Pinning.

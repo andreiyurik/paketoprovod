@@ -1,0 +1,13 @@
+captures/
+*.pcap
+*.pcapng
+*.har
+*.mitm
+*.saz
+*.qlog
+*.cer
+*.crt
+*.pem
+*.key
+sslkeys.log
+.DS_Store
