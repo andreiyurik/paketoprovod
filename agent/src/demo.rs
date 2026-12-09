@@ -371,17 +371,37 @@ pub fn scenario(mitm: bool) -> Vec<(u64, Vec<u8>)> {
     frames
 }
 
+fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    match content.len() {
+        n if n < 0x80 => out.push(n as u8),
+        n if n < 0x100 => out.extend_from_slice(&[0x81, n as u8]),
+        n => out.extend_from_slice(&[0x82, (n >> 8) as u8, n as u8]),
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+fn der_name(common_name: &str) -> Vec<u8> {
+    let mut ava = der(0x06, &[0x55, 0x04, 0x03]);
+    ava.extend(der(0x0c, common_name.as_bytes()));
+    der(0x30, &der(0x31, &der(0x30, &ava)))
+}
+
 fn certificate(subject: &str, issuer: &str) -> Vec<u8> {
-    let common_name = |name: &str| {
-        let mut out = vec![0x55, 0x04, 0x03, 0x0c, name.len() as u8];
-        out.extend_from_slice(name.as_bytes());
-        out
-    };
-    let mut cert = vec![0x30, 0x82, 0x01, 0x00, 0xa0, 0x03, 0x02, 0x01, 0x02];
-    cert.extend(common_name(issuer));
-    cert.extend_from_slice(&[0x30, 0x1e, 0x17, 0x0d]);
-    cert.extend(common_name(subject));
-    cert.extend_from_slice(&[0x02, 0x01, 0x00]);
+    let sig_alg = der(0x30, &[0x06, 0x01, 0x2a, 0x05, 0x00]);
+    let mut tbs = der(0xa0, &[0x02, 0x01, 0x02]);
+    tbs.extend(der(0x02, &[0x01]));
+    tbs.extend(sig_alg.clone());
+    tbs.extend(der_name(issuer));
+    let mut validity = der(0x17, b"260101000000Z");
+    validity.extend(der(0x17, b"360101000000Z"));
+    tbs.extend(der(0x30, &validity));
+    tbs.extend(der_name(subject));
+    let mut cert_body = der(0x30, &tbs);
+    cert_body.extend(sig_alg);
+    cert_body.extend(der(0x03, &[0x00, 0x00]));
+    let cert = der(0x30, &cert_body);
     let mut list = vec![0, (cert.len() >> 8) as u8, cert.len() as u8];
     list.extend_from_slice(&cert);
     let mut body = vec![0, (list.len() >> 8) as u8, list.len() as u8];
@@ -661,5 +681,31 @@ mod tests {
         let event = Parser::default().parse(&frame, 0).unwrap();
         assert_eq!(field(&event, "cert_issuer"), Some("Some CA"));
         assert_eq!(field(&event, "cert_subject"), Some("shop.test"));
+    }
+
+    #[test]
+    fn req_mitm_003_issuer_without_common_name_falls_back_to_organization() {
+        let mut ava = der(0x06, &[0x55, 0x04, 0x0a]);
+        ava.extend(der(0x0c, b"Example Org"));
+        let org_only = der(0x30, &der(0x31, &der(0x30, &ava)));
+        let sig_alg = der(0x30, &[0x06, 0x01, 0x2a, 0x05, 0x00]);
+        let mut tbs = der(0x02, &[0x01]);
+        tbs.extend(sig_alg);
+        tbs.extend(org_only);
+        tbs.extend(der(0x30, &der(0x17, b"260101000000Z")));
+        tbs.extend(der_name("site.test"));
+        let cert = der(0x30, &der(0x30, &tbs));
+        let mut msg = vec![11, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        msg.extend(cert);
+        let names = crate::parse::common_names(&msg);
+        assert_eq!(names, vec!["Example Org".to_string(), "site.test".to_string()]);
+    }
+
+    #[test]
+    fn req_mitm_004_truncated_certificate_does_not_panic() {
+        let record = certificate("a.test", "b.test");
+        for cut in 0..record.len() {
+            let _ = crate::parse::common_names(&record[5..cut.max(5)]);
+        }
     }
 }
