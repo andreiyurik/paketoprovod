@@ -35,15 +35,16 @@ const formValue = (event, name) => {
 const clientHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ClientHello'));
 const serverHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ServerHello'));
 const certificate = (events) => findLast(events, (e) => e.proto === 'TLS' && e.fields.some((f) => f.name === 'cert_issuer'));
+const RETRANSMIT_WINDOW_MS = 15000;
 const retransmitted = (events) => {
-  const seen = new Set();
+  const lastSeen = new Map();
   return events.some((e) => {
     if (e.dropped || field(e, 'attempt')) return true;
     if (e.proto !== 'TCP' || field(e, 'flags') !== 'SYN') return false;
     const key = `${e.src}:${field(e, 'src_port')}:${field(e, 'seq')}`;
-    if (seen.has(key)) return true;
-    seen.add(key);
-    return false;
+    const previous = lastSeen.get(key);
+    lastSeen.set(key, e.ts_ms);
+    return previous !== undefined && e.ts_ms - previous < RETRANSMIT_WINDOW_MS;
   });
 };
 
