@@ -545,6 +545,23 @@ pub fn is_grease(v: u16) -> bool {
     v >> 8 == v & 0xff && v & 0x0f0f == 0x0a0a
 }
 
+fn common_names(d: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 5 < d.len() && out.len() < 2 {
+        if d[i..i + 3] == [0x55, 0x04, 0x03] && matches!(d[i + 3], 0x0c | 0x13) {
+            let len = d[i + 4] as usize;
+            if let Some(name) = d.get(i + 5..i + 5 + len) {
+                out.push(String::from_utf8_lossy(name).into_owned());
+                i += 5 + len;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 fn tls_extensions(mut d: &[u8]) -> Extensions {
     let mut out = Extensions {
         sni: None,
@@ -636,14 +653,29 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
                 2 => {
                     let cipher = u16_at(hs, pos)?;
                     let comp_end = pos + 3;
-                    let ext_len = u16_at(hs, comp_end)? as usize;
-                    let ext = tls_extensions(hs.get(comp_end + 2..(comp_end + 2 + ext_len).min(hs.len()))?);
+                    let ext = match u16_at(hs, comp_end) {
+                        Some(ext_len) => tls_extensions(
+                            hs.get(comp_end + 2..(comp_end + 2 + ext_len as usize).min(hs.len()))?,
+                        ),
+                        None => Extensions {
+                            sni: None,
+                            alpn: Vec::new(),
+                            versions: Vec::new(),
+                        },
+                    };
                     let negotiated = ext.versions.first().copied().unwrap_or(version);
                     fields.push(field("tls_version", tls_version_name(negotiated)));
                     fields.push(field("cipher", tls_cipher_name(cipher)));
                     (format!("ServerHello ({})", tls_version_name(negotiated)), "hello")
                 }
-                11 => ("Certificate".to_string(), "cert"),
+                11 => {
+                    let names = common_names(hs);
+                    let issuer = names.first().cloned().unwrap_or_else(|| "—".to_string());
+                    let subject = names.get(1).cloned().unwrap_or_else(|| "—".to_string());
+                    fields.push(field("cert_subject", &subject));
+                    fields.push(field("cert_issuer", &issuer));
+                    (format!("Certificate: {subject} ← {issuer}"), "cert")
+                }
                 _ => return None,
             }
         }

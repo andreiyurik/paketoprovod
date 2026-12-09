@@ -765,3 +765,11 @@ svg .host-sub {
   border-color: var(--c-tls);
   background: color-mix(in srgb, var(--c-tls) 14%, transparent);
 }
+
+.agree {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  margin: 0.5rem 0;
+  font-size: 0.88rem;
+}

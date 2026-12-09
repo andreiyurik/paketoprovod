@@ -278,7 +278,7 @@
       <button role="tab" aria-selected={tab === 'lab'} class:active={tab === 'lab'} onclick={() => (tab = 'lab')}>Лаборатория</button>
     </div>
     <div hidden={tab !== 'missions'}>
-      <Missions events={stream.state.events} onfocus={(f) => (focus = f)} />
+      <Missions events={stream.state.events} lab={stream.state.lab} onfocus={(f) => (focus = f)} />
     </div>
     {#if tab === 'lab'}
       <Controls {stream} />
@@ -301,6 +301,8 @@
       {/if}
       {#if selected.proto === 'HTTP' && selected.fields.some((f) => f.name === 'body' && /pass/i.test(f.value))}
         <p class="alert">⚠️ Пароль виден прямо в пакете. Так его прочитает любой, кто «слушает» сеть: сосед по Wi-Fi, владелец роутера, провайдер.</p>
+      {:else if selected.proto === 'TLS' && selected.fields.some((f) => f.name === 'cert_issuer' && f.value.includes('Lab CA'))}
+        <p class="alert">🎭 Сертификат подписан учебным центром Lab CA, а не настоящим. Это подмена (MITM): без установленного Lab CA браузер покажет предупреждение.</p>
       {:else if selected.proto === 'TLS' && selected.fields.some((f) => f.name === 'tls_stage' && f.value === 'data')}
         <p class="alert safe">🔒 Содержимое скрыто. Видны только размер и время, а не то, что внутри.</p>
       {/if}
