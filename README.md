@@ -90,6 +90,30 @@ ssh root@192.168.8.1 "sh /root/paketoprovod/install-polarproxy.sh"
 
 ---
 
+## Визуализатор (`agent/` + `ui/` + `router/ucode/`)
+
+Живая диаграмма обмена пакетами в браузере: ARP, DHCP (DORA и отпечаток Option 55), DNS, рукопожатие и закрытие TCP (с опциями MSS/WScale/SACK). У каждого пакета есть пояснение и все поля.
+
+* `agent/` — демон `paketod` на Rust: читает `br-lab` через `AF_PACKET` (или pcap, или встроенный демо-сценарий), разбирает протоколы и отдаёт события по WebSocket `/ws` и статику UI.
+* `ui/` — Svelte 5 + Vite, статическая сборка.
+* `router/ucode/` — rpcd-плагин на ucode: `ubus call paketoprovod chaos '{"delay":120,"jitter":25,"loss":3}'` и остальные режимы `lab-ctl` с валидацией аргументов.
+
+Попробовать без роутера:
+```sh
+(cd ui && npm install && npm run build)
+(cd agent && cargo run --release -- --demo --ui ../ui/dist)
+```
+Открыть `http://127.0.0.1:8077/`.
+
+Сборка под роутер и деплой:
+```sh
+(cd agent && cargo build --release --target aarch64-unknown-linux-musl)
+sh host/paketoprovod-host deploy-visualizer root@192.168.8.1
+```
+Интерфейс будет на `http://192.168.8.1:8077/` (из основной сети: зона `lab` порт 8077 не открывает).
+
+---
+
 ## Практикум (Лабораторные работы)
 
 1. **[Лаба 1 (L2/L3): Рождение устройства в сети](labs/01-l2-arp-dhcp-wifi.md)** — ARP Probe, DHCP 4-way handshake, DHCP Fingerprinting (Option 55), ICMPv6 SLAAC/NDP.

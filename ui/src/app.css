@@ -1,0 +1,187 @@
+:root {
+  color-scheme: dark;
+  --bg: #12151b;
+  --panel: #1a1f28;
+  --line: #2b3240;
+  --text: #dfe5ee;
+  --muted: #8a95a8;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+h1 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.status {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.status.online {
+  color: #4fb477;
+}
+
+button {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--muted);
+}
+
+.chip {
+  border-color: var(--c);
+  color: var(--c);
+}
+
+.chip.off {
+  opacity: 0.35;
+}
+
+main {
+  display: grid;
+  grid-template-columns: 1fr 360px;
+  height: calc(100vh - 57px);
+}
+
+.ladder {
+  overflow: auto;
+  padding: 12px;
+}
+
+aside {
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  padding: 16px 20px;
+  overflow: auto;
+}
+
+aside h2 {
+  margin: 0 0 4px;
+}
+
+.label {
+  font-size: 16px;
+  margin: 0 0 4px;
+}
+
+.time {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0 0 12px;
+}
+
+.explain {
+  background: var(--bg);
+  border-left: 3px solid var(--muted);
+  padding: 10px 12px;
+  border-radius: 4px;
+  line-height: 1.45;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  font-size: 13px;
+}
+
+dt {
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+  word-break: break-all;
+}
+
+.empty {
+  color: var(--muted);
+  padding: 24px;
+}
+
+svg {
+  font-size: 12px;
+}
+
+svg .host {
+  fill: var(--text);
+  font-weight: 600;
+}
+
+svg .lifeline {
+  stroke: var(--line);
+  stroke-dasharray: 4 4;
+}
+
+.packet {
+  cursor: pointer;
+  animation: slide-in 0.45s ease-out;
+}
+
+.packet line {
+  stroke-dasharray: 600;
+  animation: draw 0.45s ease-out;
+}
+
+.packet.active line {
+  stroke-width: 4;
+}
+
+.packet.active text {
+  font-weight: 700;
+}
+
+@keyframes draw {
+  from {
+    stroke-dashoffset: 600;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .packet,
+  .packet line {
+    animation: none;
+  }
+}
