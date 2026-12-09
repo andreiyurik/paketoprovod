@@ -545,6 +545,26 @@ pub fn is_grease(v: u16) -> bool {
     v >> 8 == v & 0xff && v & 0x0f0f == 0x0a0a
 }
 
+fn certificate_in(mut data: &[u8]) -> Option<Vec<String>> {
+    while data.len() >= 5 {
+        let len = u16_at(data, 3)? as usize;
+        let record = data.get(5..(5 + len).min(data.len()))?;
+        if data[0] == 0x16 {
+            let mut hs = record;
+            while hs.len() >= 4 {
+                let msg_len = ((hs[1] as usize) << 16) | ((hs[2] as usize) << 8) | hs[3] as usize;
+                let msg = &hs[..(4 + msg_len).min(hs.len())];
+                if hs[0] == 11 {
+                    return Some(common_names(msg));
+                }
+                hs = &hs[msg.len()..];
+            }
+        }
+        data = data.get(5 + len..)?;
+    }
+    None
+}
+
 fn common_names(d: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -666,7 +686,15 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
                     let negotiated = ext.versions.first().copied().unwrap_or(version);
                     fields.push(field("tls_version", tls_version_name(negotiated)));
                     fields.push(field("cipher", tls_cipher_name(cipher)));
-                    (format!("ServerHello ({})", tls_version_name(negotiated)), "hello")
+                    let mut label = format!("ServerHello ({})", tls_version_name(negotiated));
+                    if let Some(names) = certificate_in(data) {
+                        let issuer = names.first().cloned().unwrap_or_else(|| "—".to_string());
+                        let subject = names.get(1).cloned().unwrap_or_else(|| "—".to_string());
+                        fields.push(field("cert_subject", &subject));
+                        fields.push(field("cert_issuer", &issuer));
+                        label = format!("{label} + Certificate: {subject} ← {issuer}");
+                    }
+                    (label, "hello")
                 }
                 11 => {
                     let names = common_names(hs);

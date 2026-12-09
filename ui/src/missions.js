@@ -34,7 +34,7 @@ const formValue = (event, name) => {
 };
 const clientHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ClientHello'));
 const serverHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ServerHello'));
-const certificate = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('Certificate'));
+const certificate = (events) => findLast(events, (e) => e.proto === 'TLS' && e.fields.some((f) => f.name === 'cert_issuer'));
 const retransmitted = (events) => {
   const seen = new Set();
   return events.some((e) => {
