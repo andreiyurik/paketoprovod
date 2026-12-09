@@ -1,5 +1,6 @@
 use crate::demo;
-use crate::parse::Parser;
+use crate::lab::SharedLab;
+use crate::parse::{Event, Field, Parser};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
@@ -15,11 +16,15 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn send_event(tx: &Sender<String>, event: &Event) {
+    if let Ok(json) = serde_json::to_string(event) {
+        let _ = tx.send(json);
+    }
+}
+
 fn publish(tx: &Sender<String>, parser: &mut Parser, frame: &[u8], ts_ms: u64) {
     if let Some(event) = parser.parse(frame, ts_ms) {
-        if let Ok(json) = serde_json::to_string(&event) {
-            let _ = tx.send(json);
-        }
+        send_event(tx, &event);
     }
 }
 
@@ -106,12 +111,61 @@ pub fn run_replay(tx: Sender<String>, path: &Path) -> io::Result<()> {
     }
 }
 
-pub fn run_demo(tx: Sender<String>) -> io::Result<()> {
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn percent(&mut self) -> u32 {
+        (self.next() % 100) as u32
+    }
+
+    fn jittered(&mut self, delay: u32, jitter: u32) -> u64 {
+        if jitter == 0 {
+            return delay as u64;
+        }
+        let span = jitter as u64 * 2 + 1;
+        (delay as u64 + self.next() % span).saturating_sub(jitter as u64)
+    }
+}
+
+const MAX_ATTEMPTS: u8 = 4;
+const RETRANSMIT_BASE_MS: u64 = 1000;
+
+pub fn run_demo(tx: Sender<String>, lab: SharedLab) -> io::Result<()> {
+    let mut rng = XorShift(now_ms() | 1);
     loop {
         let mut parser = Parser::default();
-        for (delay_ms, frame) in demo::scenario() {
-            sleep(Duration::from_millis(delay_ms));
-            publish(&tx, &mut parser, &frame, now_ms());
+        for (base_delay_ms, frame) in demo::scenario() {
+            let chaos = lab.lock().unwrap().chaos;
+            sleep(Duration::from_millis(base_delay_ms + rng.jittered(chaos.delay, chaos.jitter)));
+            let Some(event) = parser.parse(&frame, now_ms()) else {
+                continue;
+            };
+            for attempt in 1..=MAX_ATTEMPTS {
+                let chaos = lab.lock().unwrap().chaos;
+                let mut shown = event.clone();
+                shown.ts_ms = now_ms();
+                if attempt > 1 {
+                    shown.fields.push(Field {
+                        name: "attempt",
+                        value: attempt.to_string(),
+                    });
+                    shown.label = format!("{} (повтор {})", shown.label, attempt - 1);
+                }
+                let lost = chaos.loss > 0 && rng.percent() < chaos.loss;
+                shown.dropped = lost;
+                send_event(&tx, &shown);
+                if !lost {
+                    break;
+                }
+                sleep(Duration::from_millis(RETRANSMIT_BASE_MS << (attempt - 1)));
+            }
         }
         sleep(Duration::from_secs(4));
     }

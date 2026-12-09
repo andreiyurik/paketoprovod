@@ -1,14 +1,51 @@
-const MAX_EVENTS = 300;
+const MAX_EVENTS = 600;
+
+async function call(path, body) {
+  const response = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error ?? response.statusText);
+  return data;
+}
 
 export function createStream() {
-  const state = $state({ events: [], connected: false, paused: false });
+  const state = $state({
+    events: [],
+    connected: false,
+    paused: false,
+    lab: { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 }, simulated: false, control: false },
+    error: ''
+  });
   let socket;
   let timer;
+
+  async function refreshLab() {
+    try {
+      state.lab = await call('/api/state');
+    } catch {
+      state.error = 'нет связи с агентом';
+    }
+  }
+
+  async function apply(path, body) {
+    try {
+      state.lab = await call(path, body);
+      state.error = '';
+    } catch (err) {
+      state.error = err.message;
+    }
+  }
 
   function connect() {
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
     socket = new WebSocket(`${scheme}://${location.host}/ws`);
-    socket.onopen = () => (state.connected = true);
+    socket.onopen = () => {
+      state.connected = true;
+      refreshLab();
+    };
     socket.onclose = () => {
       state.connected = false;
       timer = setTimeout(connect, 1500);
@@ -27,6 +64,8 @@ export function createStream() {
   return {
     state,
     clear: () => (state.events.length = 0),
+    setChaos: (chaos) => apply('/api/chaos', chaos),
+    setMode: (mode) => apply('/api/mode', { mode }),
     close: () => {
       clearTimeout(timer);
       socket?.close();
