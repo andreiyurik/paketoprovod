@@ -36,7 +36,7 @@
 
   function confirmMitm() {
     confirming = false;
-    stream.setMode('mitm');
+    stream.setMode('mitm', true);
   }
 
   $effect(() => {

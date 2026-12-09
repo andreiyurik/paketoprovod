@@ -52,6 +52,8 @@ struct Snapshot {
 #[derive(Deserialize)]
 struct ModeRequest {
     mode: String,
+    #[serde(default)]
+    confirm: bool,
 }
 
 fn usage() -> ! {
@@ -131,7 +133,7 @@ async fn post_mode(
     State(state): State<AppState>,
     Json(request): Json<ModeRequest>,
 ) -> impl IntoResponse {
-    let result = state.backend.set_mode(&state.lab, &request.mode);
+    let result = state.backend.set_mode(&state.lab, &request.mode, request.confirm);
     respond(&state, result)
 }
 

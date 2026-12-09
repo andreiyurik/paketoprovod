@@ -66,7 +66,7 @@ export function createStream() {
     state,
     clear: () => (state.events.length = 0),
     setChaos: (chaos) => apply('/api/chaos', chaos),
-    setMode: (mode) => apply('/api/mode', { mode }),
+    setMode: (mode, confirm = false) => apply('/api/mode', { mode, confirm }),
     close: () => {
       clearTimeout(timer);
       socket?.close();

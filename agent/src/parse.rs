@@ -565,21 +565,65 @@ fn certificate_in(mut data: &[u8]) -> Option<Vec<String>> {
     None
 }
 
-fn common_names(d: &[u8]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + 5 < d.len() && out.len() < 2 {
-        if d[i..i + 3] == [0x55, 0x04, 0x03] && matches!(d[i + 3], 0x0c | 0x13) {
-            let len = d[i + 4] as usize;
-            if let Some(name) = d.get(i + 5..i + 5 + len) {
-                out.push(String::from_utf8_lossy(name).into_owned());
-                i += 5 + len;
-                continue;
+fn der_tlv(d: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let tag = *d.first()?;
+    let first = *d.get(1)?;
+    let (len, header) = if first < 0x80 {
+        (first as usize, 2)
+    } else {
+        let count = (first & 0x7f) as usize;
+        if count == 0 || count > 3 {
+            return None;
+        }
+        let mut len = 0usize;
+        for i in 0..count {
+            len = (len << 8) | *d.get(2 + i)? as usize;
+        }
+        (len, 2 + count)
+    };
+    let body = d.get(header..)?;
+    let take = len.min(body.len());
+    Some((tag, &body[..take], &body[take..]))
+}
+
+fn der_name_text(name: &[u8]) -> String {
+    let mut fallback = None;
+    let mut sets = name;
+    while let Some((_, set, rest)) = der_tlv(sets) {
+        sets = rest;
+        let mut avas = set;
+        while let Some((_, ava, more)) = der_tlv(avas) {
+            avas = more;
+            let Some((_, oid, value)) = der_tlv(ava) else { continue };
+            let Some((_, text, _)) = der_tlv(value) else { continue };
+            let text = String::from_utf8_lossy(text).into_owned();
+            match oid {
+                [0x55, 0x04, 0x03] => return text,
+                [0x55, 0x04, 0x0a] => fallback = fallback.or(Some(text)),
+                _ => {}
             }
         }
-        i += 1;
     }
-    out
+    fallback.unwrap_or_else(|| "—".to_string())
+}
+
+pub fn common_names(msg: &[u8]) -> Vec<String> {
+    let parse = || -> Option<Vec<String>> {
+        let cert = msg.get(10..)?;
+        let (_, cert_body, _) = der_tlv(cert)?;
+        let (_, tbs, _) = der_tlv(cert_body)?;
+        let mut rest = tbs;
+        if rest.first() == Some(&0xa0) {
+            rest = der_tlv(rest)?.2;
+        }
+        rest = der_tlv(rest)?.2;
+        rest = der_tlv(rest)?.2;
+        let (_, issuer, rest) = der_tlv(rest)?;
+        let (_, _, rest) = der_tlv(rest)?;
+        let (_, subject, _) = der_tlv(rest)?;
+        Some(vec![der_name_text(issuer), der_name_text(subject)])
+    };
+    parse().unwrap_or_default()
 }
 
 fn tls_extensions(mut d: &[u8]) -> Extensions {

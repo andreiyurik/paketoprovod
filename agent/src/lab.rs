@@ -83,9 +83,12 @@ impl Backend {
         Ok(())
     }
 
-    pub fn set_mode(&self, lab: &SharedLab, mode: &str) -> Result<(), String> {
+    pub fn set_mode(&self, lab: &SharedLab, mode: &str, confirmed: bool) -> Result<(), String> {
         if !matches!(mode, "passive" | "mitm" | "stop") {
             return Err("mode must be passive, mitm or stop".into());
+        }
+        if mode == "mitm" && !confirmed {
+            return Err("mitm requires confirm: true (own devices in the lab network only)".into());
         }
         self.run(&[mode.to_string()])?;
         let mut state = lab.lock().unwrap();
@@ -123,7 +126,7 @@ mod tests {
 
     #[test]
     fn req_lab_003_unknown_mode_is_rejected() {
-        assert!(Backend::Simulated.set_mode(&lab(), "rm -rf").is_err());
+        assert!(Backend::Simulated.set_mode(&lab(), "rm -rf", false).is_err());
     }
 
     #[test]
@@ -131,7 +134,7 @@ mod tests {
         let lab = lab();
         let chaos = Chaos { delay: 10, jitter: 0, loss: 1 };
         assert!(Backend::Disabled.set_chaos(&lab, chaos).is_err());
-        assert!(Backend::Disabled.set_mode(&lab, "mitm").is_err());
+        assert!(Backend::Disabled.set_mode(&lab, "mitm", true).is_err());
     }
 
     #[test]
@@ -140,7 +143,16 @@ mod tests {
         Backend::Simulated
             .set_chaos(&lab, Chaos { delay: 50, jitter: 0, loss: 2 })
             .unwrap();
-        Backend::Simulated.set_mode(&lab, "stop").unwrap();
+        Backend::Simulated.set_mode(&lab, "stop", false).unwrap();
         assert_eq!(lab.lock().unwrap().chaos, Chaos::default());
+    }
+
+    #[test]
+    fn req_lab_006_mitm_requires_confirmation() {
+        let lab = lab();
+        assert!(Backend::Simulated.set_mode(&lab, "mitm", false).is_err());
+        assert_eq!(lab.lock().unwrap().mode, "passive");
+        Backend::Simulated.set_mode(&lab, "mitm", true).unwrap();
+        assert_eq!(lab.lock().unwrap().mode, "mitm");
     }
 }
