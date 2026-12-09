@@ -1,5 +1,6 @@
 <script>
   import { GLOSSARY } from './glossary.js';
+  import { settings } from './settings.svelte.js';
 
   let { term } = $props();
 
@@ -40,7 +41,7 @@
   {#if open}
     <div class="note" role="dialog" style="left:{position.left}px; top:{position.top}px">
       <strong>{entry.title}</strong>
-      <p>{entry.text}</p>
+      <p>{settings.level === 'simple' && entry.simple ? entry.simple : entry.text}</p>
     </div>
   {/if}
 {/if}

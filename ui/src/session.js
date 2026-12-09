@@ -16,6 +16,8 @@ export function sessionOf(event) {
       const [first, second] = [a, b].sort();
       return { key: `tcp:${first}|${second}`, title: `TCP: соединение ${first} ↔ ${second}` };
     }
+    case 'ICMP':
+      return { key: `icmp:${field(event, 'id')}`, title: 'Ping: проверка связи' };
     default:
       return { key: `single:${event.id}`, title: '' };
   }

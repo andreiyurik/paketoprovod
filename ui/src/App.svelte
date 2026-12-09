@@ -2,14 +2,17 @@
   import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
   import { explain } from './explain.js';
+  import { settings, task, toggleLevel } from './settings.svelte.js';
   import { sessionOf, stepOf, STEP_MARKS } from './session.js';
   import Help from './Help.svelte';
   import Controls from './Controls.svelte';
+  import Layers from './Layers.svelte';
+  import Missions from './Missions.svelte';
 
   const stream = createStream();
   onDestroy(stream.close);
 
-  const PROTOCOLS = ['ARP', 'DHCP', 'DNS', 'TCP'];
+  const PROTOCOLS = ['ARP', 'DHCP', 'ICMP', 'DNS', 'TCP'];
   const color = (proto) => `var(--c-${proto.toLowerCase()})`;
   const COLUMN = 170;
   const ROW = 46;
@@ -22,6 +25,10 @@
   let scroller = $state();
   let tab = $state('packet');
   let theme = $state(localStorage.getItem('theme') ?? '');
+  let focus = $state(null);
+
+  const isFocused = (event) =>
+    !!focus && event.proto === focus.proto && event.label.includes(focus.text);
 
   $effect(() => {
     if (theme) document.documentElement.dataset.theme = theme;
@@ -140,6 +147,7 @@
   <button onclick={() => (stream.state.paused = !stream.state.paused)}>
     {stream.state.paused ? 'Продолжить' : 'Пауза'}
   </button>
+  <button onclick={toggleLevel} title="Уровень объяснений">{settings.level === 'simple' ? 'Просто' : 'Подробно'}</button>
   <button onclick={stream.clear}>Очистить</button>
   <button onclick={cycleTheme} title="Тема оформления">{themeLabel}</button>
 </header>
@@ -178,6 +186,7 @@
               class="packet"
               class:active={selected?.id === event.id}
               class:dropped={event.dropped}
+              class:focus={isFocused(event)}
               role="button"
               tabindex="0"
               onclick={() => select(event.id)}
@@ -191,6 +200,7 @@
                 y2={y}
                 style="stroke:{event.dropped ? 'var(--c-drop)' : color(event.proto)}"
                 stroke-width="2.5"
+                pathLength={event.dropped ? undefined : 1}
                 marker-end={event.dropped ? undefined : `url(#arrow-${event.proto})`} />
               {#if event.dropped}
                 <text x={x2 + (x2 >= x1 ? 10 : -10)} y={y + 5} text-anchor="middle" class="cross">✕</text>
@@ -213,27 +223,41 @@
   <aside>
     <div class="tabs" role="tablist">
       <button role="tab" aria-selected={tab === 'packet'} class:active={tab === 'packet'} onclick={() => (tab = 'packet')}>Пакет</button>
+      <button role="tab" aria-selected={tab === 'missions'} class:active={tab === 'missions'} onclick={() => (tab = 'missions')}>Миссии</button>
       <button role="tab" aria-selected={tab === 'lab'} class:active={tab === 'lab'} onclick={() => (tab = 'lab')}>Лаборатория</button>
+    </div>
+    <div hidden={tab !== 'missions'}>
+      <Missions events={stream.state.events} onfocus={(f) => (focus = f)} />
     </div>
     {#if tab === 'lab'}
       <Controls {stream} />
-    {:else if selected}
+    {:else if tab === 'packet' && selected}
+      {#if task.text}
+        <div class="task-banner">
+          <small>{task.title}</small>
+          <p>{task.text}</p>
+          <button onclick={() => (tab = 'missions')}>К заданию</button>
+        </div>
+      {/if}
       <h2 style="color:{selected.dropped ? 'var(--c-drop)' : color(selected.proto)}">
         {selected.proto}{selected.dropped ? ' · потерян' : ''}
         <Help term={selected.proto} />
       </h2>
       <p class="label">{selected.label}</p>
       <p class="time">{clock(selected.ts_ms)} · {selected.from} → {selected.to}</p>
-      {#if explain(selected)}
-        <p class="explain">{explain(selected)}</p>
+      {#if explain(selected, settings.level)}
+        <p class="explain">{explain(selected, settings.level)}</p>
       {/if}
       <dl>
         {#each selected.fields as field}
-          <dt>{field.name} <Help term={field.name} /></dt>
-          <dd>{field.value}</dd>
+          <dt class:hl={focus?.field === field.name && isFocused(selected)}>{field.name} <Help term={field.name} /></dt>
+          <dd class:hl={focus?.field === field.name && isFocused(selected)}>{field.value}</dd>
         {/each}
       </dl>
-    {:else}
+      {#if selected.layers?.length}
+        <Layers event={selected} />
+      {/if}
+    {:else if tab === 'packet'}
       <p class="empty">Выберите пакет на диаграмме.</p>
     {/if}
   </aside>
