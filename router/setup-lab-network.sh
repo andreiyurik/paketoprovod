@@ -80,6 +80,7 @@ configure_firewall_zone() {
     add_lab_input_rule lab_allow_dns_udp udp 53
     add_lab_input_rule lab_allow_dns_tcp tcp 53
     add_lab_input_rule lab_allow_polar_ca tcp 10080
+    add_lab_input_rule lab_allow_polar_proxy tcp 10443
     add_lab_input_rule lab_allow_polar_pcap tcp 57012
 
     uci set firewall.lab_allow_icmp=rule

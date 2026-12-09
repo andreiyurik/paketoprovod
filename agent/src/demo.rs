@@ -644,4 +644,22 @@ mod tests {
             vec![Some("Trusted Root CA".to_string()), Some("Paketoprovod Lab CA".to_string())]
         );
     }
+
+    #[test]
+    fn req_mitm_002_certificate_coalesced_with_server_hello_is_found() {
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x55; 32]);
+        body.push(0);
+        body.extend_from_slice(&[0xc0, 0x2f, 0]);
+        let mut records = handshake(2, &body);
+        let cert_record = certificate("shop.test", "Some CA");
+        records.extend_from_slice(&cert_record[5..]);
+        let payload = tls_record(0x16, &records);
+        let mut segment = tcp(443, 51800, 1, 1, 0x18, &[]);
+        segment.extend_from_slice(&payload);
+        let frame = ethernet(CLIENT_MAC, ROUTER_MAC, 0x0800, &ipv4(SERVER_IP, CLIENT_IP, 6, &segment));
+        let event = Parser::default().parse(&frame, 0).unwrap();
+        assert_eq!(field(&event, "cert_issuer"), Some("Some CA"));
+        assert_eq!(field(&event, "cert_subject"), Some("shop.test"));
+    }
 }
