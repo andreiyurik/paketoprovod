@@ -1,17 +1,22 @@
 mod capture;
 mod demo;
+mod lab;
 mod parse;
 
 use axum::{
-    Router,
+    Json, Router,
     extract::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
+    http::StatusCode,
     response::IntoResponse,
-    routing::get,
+    routing::{get, post},
 };
+use lab::{Backend, Chaos, LabState, SharedLab};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast::{self, Receiver, Sender, error::RecvError};
 use tower_http::services::ServeDir;
 
@@ -25,10 +30,34 @@ struct Config {
     source: Source,
     listen: String,
     ui_dir: PathBuf,
+    control: bool,
+    lab_ctl: String,
+}
+
+#[derive(Clone)]
+struct AppState {
+    tx: Sender<String>,
+    lab: SharedLab,
+    backend: Backend,
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    mode: String,
+    chaos: Chaos,
+    simulated: bool,
+    control: bool,
+}
+
+#[derive(Deserialize)]
+struct ModeRequest {
+    mode: String,
 }
 
 fn usage() -> ! {
-    eprintln!("usage: paketod (--iface <name> | --replay <file.pcap> | --demo) [--listen <addr:port>] [--ui <dir>]");
+    eprintln!(
+        "usage: paketod (--iface <name> | --replay <file.pcap> | --demo) [--listen <addr:port>] [--ui <dir>] [--control] [--lab-ctl <path>]"
+    );
     std::process::exit(2);
 }
 
@@ -36,16 +65,22 @@ fn parse_args() -> Config {
     let mut source = None;
     let mut listen = "0.0.0.0:8077".to_string();
     let mut ui_dir = PathBuf::from("ui");
+    let mut control = false;
+    let mut lab_ctl = "/usr/bin/lab-ctl".to_string();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--iface" => source = Some(Source::Live(args.next().unwrap_or_else(|| usage()))),
             "--replay" => {
-                source = Some(Source::Replay(PathBuf::from(args.next().unwrap_or_else(|| usage()))))
+                source = Some(Source::Replay(PathBuf::from(
+                    args.next().unwrap_or_else(|| usage()),
+                )))
             }
             "--demo" => source = Some(Source::Demo),
             "--listen" => listen = args.next().unwrap_or_else(|| usage()),
             "--ui" => ui_dir = PathBuf::from(args.next().unwrap_or_else(|| usage())),
+            "--control" => control = true,
+            "--lab-ctl" => lab_ctl = args.next().unwrap_or_else(|| usage()),
             _ => usage(),
         }
     }
@@ -53,11 +88,55 @@ fn parse_args() -> Config {
         source: source.unwrap_or_else(|| usage()),
         listen,
         ui_dir,
+        control,
+        lab_ctl,
     }
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(tx): State<Sender<String>>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| serve_client(socket, tx.subscribe()))
+fn snapshot(state: &AppState) -> Snapshot {
+    let lab = state.lab.lock().unwrap();
+    Snapshot {
+        mode: lab.mode.clone(),
+        chaos: lab.chaos,
+        simulated: state.backend.is_simulated(),
+        control: state.backend.is_enabled(),
+    }
+}
+
+fn respond(state: &AppState, result: Result<(), String>) -> (StatusCode, Json<serde_json::Value>) {
+    match result {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!(snapshot(state)))),
+        Err(message) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": message })),
+        ),
+    }
+}
+
+async fn get_state(State(state): State<AppState>) -> impl IntoResponse {
+    Json(snapshot(&state))
+}
+
+async fn post_chaos(State(state): State<AppState>, Json(chaos): Json<Chaos>) -> impl IntoResponse {
+    let result = state.backend.set_chaos(&state.lab, chaos);
+    respond(&state, result)
+}
+
+async fn post_chaos_off(State(state): State<AppState>) -> impl IntoResponse {
+    let result = state.backend.clear_chaos(&state.lab);
+    respond(&state, result)
+}
+
+async fn post_mode(
+    State(state): State<AppState>,
+    Json(request): Json<ModeRequest>,
+) -> impl IntoResponse {
+    let result = state.backend.set_mode(&state.lab, &request.mode);
+    respond(&state, result)
+}
+
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| serve_client(socket, state.tx.subscribe()))
 }
 
 async fn serve_client(mut socket: WebSocket, mut rx: Receiver<String>) {
@@ -78,22 +157,34 @@ async fn serve_client(mut socket: WebSocket, mut rx: Receiver<String>) {
 async fn main() {
     let config = parse_args();
     let (tx, _) = broadcast::channel::<String>(1024);
+    let lab: SharedLab = Arc::new(Mutex::new(LabState::default()));
+    let backend = match (&config.source, config.control) {
+        (Source::Demo, _) => Backend::Simulated,
+        (_, true) => Backend::LabCtl(config.lab_ctl.clone()),
+        (_, false) => Backend::Disabled,
+    };
     let capture_tx = tx.clone();
+    let capture_lab = lab.clone();
     std::thread::spawn(move || {
         let result = match config.source {
             Source::Live(iface) => capture::run_live(capture_tx, &iface),
             Source::Replay(path) => capture::run_replay(capture_tx, &path),
-            Source::Demo => capture::run_demo(capture_tx),
+            Source::Demo => capture::run_demo(capture_tx, capture_lab),
         };
         if let Err(err) = result {
             eprintln!("capture stopped: {err}");
             std::process::exit(1);
         }
     });
+    let state = AppState { tx, lab, backend };
     let app = Router::new()
         .route("/ws", get(ws_handler))
+        .route("/api/state", get(get_state))
+        .route("/api/chaos", post(post_chaos))
+        .route("/api/chaos/off", post(post_chaos_off))
+        .route("/api/mode", post(post_mode))
         .fallback_service(ServeDir::new(config.ui_dir))
-        .with_state(tx);
+        .with_state(state);
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .unwrap_or_else(|err| {

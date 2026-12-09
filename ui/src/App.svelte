@@ -2,21 +2,32 @@
   import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
   import { explain } from './explain.js';
+  import { sessionOf, stepOf, STEP_MARKS } from './session.js';
+  import Help from './Help.svelte';
+  import Controls from './Controls.svelte';
 
   const stream = createStream();
   onDestroy(stream.close);
 
   const PROTOCOLS = ['ARP', 'DHCP', 'DNS', 'TCP'];
-  const COLORS = { ARP: '#e0a526', DHCP: '#3b9ae1', DNS: '#4fb477', TCP: '#c76ad0' };
+  const color = (proto) => `var(--c-${proto.toLowerCase()})`;
   const COLUMN = 170;
   const ROW = 46;
+  const HEADER = 30;
   const TOP = 56;
   const LAB_ROUTER = '10.77.0.1';
-  const VISIBLE_LIMIT = 40;
 
   let enabled = $state(new Set(PROTOCOLS));
   let selectedId = $state(null);
   let scroller = $state();
+  let tab = $state('packet');
+  let theme = $state(localStorage.getItem('theme') ?? '');
+
+  $effect(() => {
+    if (theme) document.documentElement.dataset.theme = theme;
+    else delete document.documentElement.dataset.theme;
+    localStorage.setItem('theme', theme);
+  });
 
   const aliases = $derived.by(() => {
     const map = new Map();
@@ -32,7 +43,6 @@
   const visible = $derived(
     stream.state.events
       .filter((e) => enabled.has(e.proto))
-      .slice(-VISIBLE_LIMIT)
       .map((e) => ({
         ...e,
         from: aliases.get(e.src) ?? e.src,
@@ -52,21 +62,40 @@
     for (const e of visible) {
       for (const h of [e.from, e.to]) if (!seen.includes(h)) seen.push(h);
     }
-    return seen.map((h, i) => [h, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([h]) => h);
+    return seen
+      .map((h, i) => [h, i])
+      .sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1])
+      .map(([h]) => h);
   });
 
+  const layout = $derived.by(() => {
+    const items = [];
+    let y = TOP;
+    let previous = null;
+    for (const event of visible) {
+      const session = sessionOf(event);
+      if (session.key !== previous && session.title) {
+        items.push({ kind: 'header', y, title: session.title, id: `h-${event.id}` });
+        y += HEADER;
+      }
+      previous = session.key;
+      items.push({ kind: 'packet', y, event, step: stepOf(event) });
+      y += ROW;
+    }
+    return { items, height: y + 20 };
+  });
+
+  const selected = $derived(visible.find((e) => e.id === selectedId) ?? visible.at(-1) ?? null);
+  const width = $derived(Math.max(hosts.length, 2) * COLUMN);
+  const columnX = (host) => hosts.indexOf(host) * COLUMN + COLUMN / 2;
+
   $effect(() => {
-    visible.length;
+    layout.items.length;
     const el = scroller;
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
     if (nearBottom) tick().then(() => el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }));
   });
-
-  const selected = $derived(visible.find((e) => e.id === selectedId) ?? visible.at(-1) ?? null);
-  const width = $derived(Math.max(hosts.length, 2) * COLUMN);
-  const height = $derived(TOP + visible.length * ROW + 20);
-  const columnX = (host) => hosts.indexOf(host) * COLUMN + COLUMN / 2;
 
   function toggle(proto) {
     const next = new Set(enabled);
@@ -75,9 +104,20 @@
     enabled = next;
   }
 
+  function select(id) {
+    selectedId = id;
+    tab = 'packet';
+  }
+
   function clock(ts) {
     return new Date(ts).toLocaleTimeString('ru-RU', { hour12: false });
   }
+
+  function cycleTheme() {
+    theme = theme === '' ? 'light' : theme === 'light' ? 'dark' : '';
+  }
+
+  const themeLabel = $derived(theme === 'light' ? 'Светлая' : theme === 'dark' ? 'Тёмная' : 'Авто');
 </script>
 
 <header>
@@ -85,16 +125,23 @@
   <span class="status" class:online={stream.state.connected}>
     {stream.state.connected ? 'на связи' : 'нет связи'}
   </span>
+  <Help term="ladder" />
   <div class="spacer"></div>
-  {#each PROTOCOLS as proto}
-    <button class="chip" class:off={!enabled.has(proto)} style="--c:{COLORS[proto]}" onclick={() => toggle(proto)}>
-      {proto}
-    </button>
-  {/each}
+  <div class="chips">
+    {#each PROTOCOLS as proto}
+      <span class="chip-wrap">
+        <button class="chip" class:off={!enabled.has(proto)} style="--c:{color(proto)}" onclick={() => toggle(proto)}>
+          {proto}
+        </button>
+        <Help term={proto} />
+      </span>
+    {/each}
+  </div>
   <button onclick={() => (stream.state.paused = !stream.state.paused)}>
     {stream.state.paused ? 'Продолжить' : 'Пауза'}
   </button>
   <button onclick={stream.clear}>Очистить</button>
+  <button onclick={cycleTheme} title="Тема оформления">{themeLabel}</button>
 </header>
 
 <main>
@@ -102,40 +149,79 @@
     {#if visible.length === 0}
       <p class="empty">Ждём пакеты… Подключите устройство к Wi-Fi лаборатории или запустите агент с <code>--demo</code>.</p>
     {:else}
-      <svg viewBox="0 0 {width} {height}" width={width} {height} role="img" aria-label="Диаграмма обмена пакетами">
+      <svg viewBox="0 0 {width} {layout.height}" {width} height={layout.height} role="img" aria-label="Диаграмма обмена пакетами">
         <defs>
-          {#each PROTOCOLS as proto}
+          {#each [...PROTOCOLS, 'drop'] as proto}
             <marker id="arrow-{proto}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-              <path d="M0,0 L10,5 L0,10 z" fill={COLORS[proto]} />
+              <path d="M0,0 L10,5 L0,10 z" style="fill:{color(proto)}" />
             </marker>
           {/each}
         </defs>
         {#each hosts as host}
           <g>
             <text x={columnX(host)} y="26" text-anchor="middle" class="host">{host}</text>
-            <line x1={columnX(host)} y1="38" x2={columnX(host)} y2={height - 8} class="lifeline" />
+            <line x1={columnX(host)} y1="38" x2={columnX(host)} y2={layout.height - 8} class="lifeline" />
           </g>
         {/each}
-        {#each visible as event, index (event.id)}
-          {@const y = TOP + index * ROW + 18}
-          {@const x1 = columnX(event.from)}
-          {@const x2 = columnX(event.to)}
-          <g class="packet" class:active={selected?.id === event.id} role="button" tabindex="0"
-             onclick={() => (selectedId = event.id)} onkeydown={(k) => k.key === 'Enter' && (selectedId = event.id)}>
-            <text x="6" y={y + 4} class="clock">{clock(event.ts_ms)}</text>
-            <rect x="0" y={y - 22} {width} height={ROW} fill="transparent" />
-            <line {x1} {x2} y1={y} y2={y} stroke={COLORS[event.proto]} stroke-width="2.5"
-                  marker-end="url(#arrow-{event.proto})" />
-            <text x={(x1 + x2) / 2} y={y - 7} text-anchor="middle" fill={COLORS[event.proto]}>{event.label}</text>
-          </g>
+        {#each layout.items as item (item.kind === 'header' ? item.id : item.event.id)}
+          {#if item.kind === 'header'}
+            <g class="session">
+              <rect x="0" y={item.y - 4} {width} height={HEADER - 6} rx="4" />
+              <text x="10" y={item.y + 12}>{item.title}</text>
+            </g>
+          {:else}
+            {@const event = item.event}
+            {@const y = item.y + 22}
+            {@const x1 = columnX(event.from)}
+            {@const x2 = event.dropped ? x1 + (columnX(event.to) - x1) * 0.6 : columnX(event.to)}
+            <g
+              class="packet"
+              class:active={selected?.id === event.id}
+              class:dropped={event.dropped}
+              role="button"
+              tabindex="0"
+              onclick={() => select(event.id)}
+              onkeydown={(k) => k.key === 'Enter' && select(event.id)}>
+              <text x="6" y={y + 4} class="clock">{clock(event.ts_ms)}</text>
+              <rect x="0" y={y - 22} {width} height={ROW} fill="transparent" />
+              <line
+                {x1}
+                {x2}
+                y1={y}
+                y2={y}
+                style="stroke:{event.dropped ? 'var(--c-drop)' : color(event.proto)}"
+                stroke-width="2.5"
+                marker-end={event.dropped ? undefined : `url(#arrow-${event.proto})`} />
+              {#if event.dropped}
+                <text x={x2 + (x2 >= x1 ? 10 : -10)} y={y + 5} text-anchor="middle" class="cross">✕</text>
+              {/if}
+              <text
+                x={(x1 + x2) / 2}
+                y={y - 7}
+                text-anchor="middle"
+                class="packet-label"
+                style="fill:{event.dropped ? 'var(--c-drop)' : color(event.proto)}">
+                {STEP_MARKS[item.step] ? `${STEP_MARKS[item.step]} ` : ''}{event.label}
+              </text>
+            </g>
+          {/if}
         {/each}
       </svg>
     {/if}
   </section>
 
   <aside>
-    {#if selected}
-      <h2 style="color:{COLORS[selected.proto]}">{selected.proto}</h2>
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected={tab === 'packet'} class:active={tab === 'packet'} onclick={() => (tab = 'packet')}>Пакет</button>
+      <button role="tab" aria-selected={tab === 'lab'} class:active={tab === 'lab'} onclick={() => (tab = 'lab')}>Лаборатория</button>
+    </div>
+    {#if tab === 'lab'}
+      <Controls {stream} />
+    {:else if selected}
+      <h2 style="color:{selected.dropped ? 'var(--c-drop)' : color(selected.proto)}">
+        {selected.proto}{selected.dropped ? ' · потерян' : ''}
+        <Help term={selected.proto} />
+      </h2>
       <p class="label">{selected.label}</p>
       <p class="time">{clock(selected.ts_ms)} · {selected.from} → {selected.to}</p>
       {#if explain(selected)}
@@ -143,7 +229,7 @@
       {/if}
       <dl>
         {#each selected.fields as field}
-          <dt>{field.name}</dt>
+          <dt>{field.name} <Help term={field.name} /></dt>
           <dd>{field.value}</dd>
         {/each}
       </dl>

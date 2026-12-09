@@ -16,6 +16,7 @@ pub struct Event {
     pub dst: String,
     pub label: String,
     pub fields: Vec<Field>,
+    pub dropped: bool,
 }
 
 type FlowKey = (Ipv4Addr, u16, Ipv4Addr, u16);
@@ -157,6 +158,7 @@ fn parse_arp(p: &[u8], ts_ms: u64) -> Option<Event> {
             field("target_mac", target_mac),
             field("target_ip", target_ip),
         ],
+        dropped: false,
     })
 }
 
@@ -234,6 +236,7 @@ fn parse_dhcp(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
         dst,
         label,
         fields,
+        dropped: false,
     })
 }
 
@@ -305,6 +308,7 @@ fn parse_dns(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
         dst,
         label,
         fields,
+        dropped: false,
     })
 }
 
@@ -444,6 +448,7 @@ impl Parser {
             dst: dst_ip.to_string(),
             label: format!("{flag_text} :{sport}→:{dport}"),
             fields,
+            dropped: false,
         })
     }
 }
