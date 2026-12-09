@@ -13,6 +13,19 @@ deploy_to_router() {
     echo "Deployed paketoprovod scripts to $router (/usr/bin/lab-ctl ready)"
 }
 
+deploy_visualizer() {
+    router="${1:-$DEFAULT_ROUTER}"
+    agent_bin="${2:-agent/target/aarch64-unknown-linux-musl/release/paketod}"
+    ssh "$router" "mkdir -p /mnt/lab/bin /mnt/lab/ui /usr/share/rpcd/ucode /usr/share/rpcd/acl.d"
+    scp "$agent_bin" "$router:/mnt/lab/bin/paketod"
+    scp -r ui/dist/. "$router:/mnt/lab/ui/"
+    scp router/init.d/paketod "$router:/etc/init.d/paketod"
+    scp router/ucode/paketoprovod.uc "$router:/usr/share/rpcd/ucode/paketoprovod.uc"
+    scp router/ucode/paketoprovod.acl.json "$router:/usr/share/rpcd/acl.d/paketoprovod.json"
+    ssh "$router" "chmod +x /mnt/lab/bin/paketod /etc/init.d/paketod && /etc/init.d/paketod enable && /etc/init.d/paketod restart && /etc/init.d/rpcd restart"
+    echo "Visualizer deployed: http://${router#*@}:8077/"
+}
+
 stream_live_raw_to_wireshark() {
     router="${1:-$DEFAULT_ROUTER}"
     iface="${2:-$DEFAULT_IFACE}"
@@ -54,6 +67,9 @@ case "$cmd" in
     deploy)
         deploy_to_router "${1:-$DEFAULT_ROUTER}"
         ;;
+    deploy-visualizer)
+        deploy_visualizer "${1:-$DEFAULT_ROUTER}" "${2:-}"
+        ;;
     live-raw)
         stream_live_raw_to_wireshark "${1:-$DEFAULT_ROUTER}" "${2:-$DEFAULT_IFACE}" "${3:-not port 22 and not port 57012}"
         ;;
@@ -67,7 +83,7 @@ case "$cmd" in
         inject_tls_keylog_into_pcapng "$1" "$2" "${3:-}"
         ;;
     *)
-        echo "Usage: host/paketoprovod-host {deploy [root@ip]|live-raw [root@ip] [iface] [filter]|live-decrypted [router_ip]|pull [root@ip]|inject-keys <raw.pcap> <sslkeys.log> [out.pcapng]}"
+        echo "Usage: host/paketoprovod-host {deploy [root@ip]|deploy-visualizer [root@ip] [paketod-binary]|live-raw [root@ip] [iface] [filter]|live-decrypted [router_ip]|pull [root@ip]|inject-keys <raw.pcap> <sslkeys.log> [out.pcapng]}"
         exit 1
         ;;
 esac

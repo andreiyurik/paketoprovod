@@ -1,0 +1,449 @@
+use serde::Serialize;
+use std::collections::HashSet;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Field {
+    pub name: &'static str,
+    pub value: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Event {
+    pub ts_ms: u64,
+    pub proto: &'static str,
+    pub src: String,
+    pub dst: String,
+    pub label: String,
+    pub fields: Vec<Field>,
+}
+
+type FlowKey = (Ipv4Addr, u16, Ipv4Addr, u16);
+
+#[derive(Default)]
+pub struct Parser {
+    awaiting_final_ack: HashSet<FlowKey>,
+}
+
+fn field(name: &'static str, value: impl ToString) -> Field {
+    Field {
+        name,
+        value: value.to_string(),
+    }
+}
+
+fn u16_at(b: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([*b.get(o)?, *b.get(o + 1)?]))
+}
+
+fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?))
+}
+
+fn ipv4_at(b: &[u8], o: usize) -> Option<Ipv4Addr> {
+    let octets: [u8; 4] = b.get(o..o + 4)?.try_into().ok()?;
+    Some(Ipv4Addr::from(octets))
+}
+
+fn mac_string(b: &[u8]) -> String {
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn host_label(ip: Ipv4Addr, mac: &str) -> String {
+    if ip.is_unspecified() {
+        mac.to_string()
+    } else if ip.is_broadcast() {
+        "broadcast".to_string()
+    } else {
+        ip.to_string()
+    }
+}
+
+fn dns_type_name(t: u16) -> String {
+    match t {
+        1 => "A".into(),
+        2 => "NS".into(),
+        5 => "CNAME".into(),
+        12 => "PTR".into(),
+        15 => "MX".into(),
+        16 => "TXT".into(),
+        28 => "AAAA".into(),
+        65 => "HTTPS".into(),
+        other => format!("TYPE{other}"),
+    }
+}
+
+fn dhcp_type_name(t: u8) -> &'static str {
+    match t {
+        1 => "DISCOVER",
+        2 => "OFFER",
+        3 => "REQUEST",
+        4 => "DECLINE",
+        5 => "ACK",
+        6 => "NAK",
+        7 => "RELEASE",
+        8 => "INFORM",
+        _ => "UNKNOWN",
+    }
+}
+
+fn read_name(d: &[u8], start: usize) -> Option<(String, usize)> {
+    let mut pos = start;
+    let mut end = None;
+    let mut labels = Vec::new();
+    let mut jumps = 0;
+    loop {
+        let len = *d.get(pos)? as usize;
+        if len == 0 {
+            pos += 1;
+            break;
+        }
+        if len & 0xC0 == 0xC0 {
+            let target = ((len & 0x3F) << 8) | *d.get(pos + 1)? as usize;
+            end.get_or_insert(pos + 2);
+            pos = target;
+            jumps += 1;
+            if jumps > 16 {
+                return None;
+            }
+            continue;
+        }
+        let label = d.get(pos + 1..pos + 1 + len)?;
+        labels.push(String::from_utf8_lossy(label).into_owned());
+        pos += 1 + len;
+    }
+    Some((labels.join("."), end.unwrap_or(pos)))
+}
+
+fn parse_arp(p: &[u8], ts_ms: u64) -> Option<Event> {
+    let op = u16_at(p, 6)?;
+    let sender_mac = mac_string(p.get(8..14)?);
+    let sender_ip = ipv4_at(p, 14)?;
+    let target_mac = mac_string(p.get(18..24)?);
+    let target_ip = ipv4_at(p, 24)?;
+    let src = host_label(sender_ip, &sender_mac);
+    let (dst, label) = match op {
+        1 if sender_ip.is_unspecified() => (
+            "broadcast".to_string(),
+            format!("ARP probe: is {target_ip} taken?"),
+        ),
+        1 if sender_ip == target_ip => (
+            "broadcast".to_string(),
+            format!("ARP announce: {sender_ip} is at {sender_mac}"),
+        ),
+        1 => (
+            "broadcast".to_string(),
+            format!("Who has {target_ip}? Tell {sender_ip}"),
+        ),
+        2 => (
+            host_label(target_ip, &target_mac),
+            format!("{sender_ip} is at {sender_mac}"),
+        ),
+        _ => return None,
+    };
+    Some(Event {
+        ts_ms,
+        proto: "ARP",
+        src,
+        dst,
+        label,
+        fields: vec![
+            field("operation", if op == 1 { "request" } else { "reply" }),
+            field("sender_mac", sender_mac),
+            field("sender_ip", sender_ip),
+            field("target_mac", target_mac),
+            field("target_ip", target_ip),
+        ],
+    })
+}
+
+fn parse_dhcp(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
+    let yiaddr = ipv4_at(d, 16)?;
+    let client_mac = mac_string(d.get(28..34)?);
+    let xid = u32_at(d, 4)?;
+    if d.get(236..240)? != [99, 130, 83, 99] {
+        return None;
+    }
+    let mut msg_type = 0u8;
+    let mut hostname = None;
+    let mut requested = None;
+    let mut server = None;
+    let mut param_list = None;
+    let mut i = 240;
+    while let Some(&code) = d.get(i) {
+        if code == 255 {
+            break;
+        }
+        if code == 0 {
+            i += 1;
+            continue;
+        }
+        let len = *d.get(i + 1)? as usize;
+        let value = d.get(i + 2..i + 2 + len)?;
+        match code {
+            53 => msg_type = *value.first()?,
+            12 => hostname = Some(String::from_utf8_lossy(value).into_owned()),
+            50 => requested = ipv4_at(value, 0),
+            54 => server = ipv4_at(value, 0),
+            55 => {
+                param_list = Some(
+                    value
+                        .iter()
+                        .map(|x| x.to_string())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                )
+            }
+            _ => {}
+        }
+        i += 2 + len;
+    }
+    let name = dhcp_type_name(msg_type);
+    let mut fields = vec![
+        field("message", name),
+        field("xid", format!("{xid:#010x}")),
+        field("client_mac", &client_mac),
+    ];
+    if !yiaddr.is_unspecified() {
+        fields.push(field("your_ip", yiaddr));
+    }
+    if let Some(v) = requested {
+        fields.push(field("requested_ip", v));
+    }
+    if let Some(v) = server {
+        fields.push(field("server_id", v));
+    }
+    if let Some(v) = hostname {
+        fields.push(field("hostname", v));
+    }
+    if let Some(v) = param_list {
+        fields.push(field("option55_fingerprint", v));
+    }
+    let label = if yiaddr.is_unspecified() {
+        format!("DHCP {name}")
+    } else {
+        format!("DHCP {name}: {yiaddr}")
+    };
+    Some(Event {
+        ts_ms,
+        proto: "DHCP",
+        src,
+        dst,
+        label,
+        fields,
+    })
+}
+
+fn parse_dns(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
+    let id = u16_at(d, 0)?;
+    let flags = u16_at(d, 2)?;
+    let questions = u16_at(d, 4)?;
+    let answers = u16_at(d, 6)?;
+    if questions == 0 {
+        return None;
+    }
+    let is_response = flags & 0x8000 != 0;
+    let rcode = flags & 0x000f;
+    let (qname, pos) = read_name(d, 12)?;
+    let qtype = dns_type_name(u16_at(d, pos)?);
+    let mut pos = pos + 4;
+    let mut rendered = Vec::new();
+    if is_response {
+        for _ in 0..answers.min(16) {
+            let Some((_, next)) = read_name(d, pos) else {
+                break;
+            };
+            let (Some(rtype), Some(rdlen)) = (u16_at(d, next), u16_at(d, next + 8)) else {
+                break;
+            };
+            let rdata_at = next + 10;
+            let rdlen = rdlen as usize;
+            let Some(rdata) = d.get(rdata_at..rdata_at + rdlen) else {
+                break;
+            };
+            let text = match rtype {
+                1 => ipv4_at(rdata, 0).map(|a| a.to_string()),
+                28 => <[u8; 16]>::try_from(rdata)
+                    .ok()
+                    .map(|a| Ipv6Addr::from(a).to_string()),
+                5 => read_name(d, rdata_at).map(|(n, _)| n),
+                other => Some(dns_type_name(other)),
+            };
+            rendered.push(format!(
+                "{} {}",
+                dns_type_name(rtype),
+                text.unwrap_or_default()
+            ));
+            pos = rdata_at + rdlen;
+        }
+    }
+    let label = if !is_response {
+        format!("{qname} {qtype}?")
+    } else if rcode == 3 {
+        format!("{qname} NXDOMAIN")
+    } else if rendered.is_empty() {
+        format!("{qname} {qtype}: no answers")
+    } else {
+        format!("{qname} → {}", rendered.join(", "))
+    };
+    let mut fields = vec![
+        field("id", format!("{id:#06x}")),
+        field("qname", qname),
+        field("qtype", qtype),
+        field("rcode", rcode),
+    ];
+    for a in rendered {
+        fields.push(field("answer", a));
+    }
+    Some(Event {
+        ts_ms,
+        proto: "DNS",
+        src,
+        dst,
+        label,
+        fields,
+    })
+}
+
+fn tcp_options(opts: &[u8]) -> String {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < opts.len() {
+        match opts[i] {
+            0 => break,
+            1 => i += 1,
+            kind => {
+                let Some(&len) = opts.get(i + 1) else { break };
+                let len = len as usize;
+                if len < 2 {
+                    break;
+                }
+                let body = opts.get(i + 2..i + len).unwrap_or(&[]);
+                match kind {
+                    2 => out.push(format!("MSS={}", u16_at(body, 0).unwrap_or(0))),
+                    3 => out.push(format!("WScale={}", body.first().copied().unwrap_or(0))),
+                    4 => out.push("SACK".to_string()),
+                    8 => out.push("TS".to_string()),
+                    _ => {}
+                }
+                i += len;
+            }
+        }
+    }
+    out.join(" ")
+}
+
+impl Parser {
+    pub fn parse(&mut self, frame: &[u8], ts_ms: u64) -> Option<Event> {
+        let ethertype = u16_at(frame, 12)?;
+        let payload = frame.get(14..)?;
+        match ethertype {
+            0x0806 => parse_arp(payload, ts_ms),
+            0x0800 => self.parse_ipv4(payload, frame.get(6..12)?, ts_ms),
+            _ => None,
+        }
+    }
+
+    fn parse_ipv4(&mut self, p: &[u8], src_mac: &[u8], ts_ms: u64) -> Option<Event> {
+        let version_ihl = *p.first()?;
+        let ihl = (version_ihl & 0x0f) as usize * 4;
+        if version_ihl >> 4 != 4 || ihl < 20 {
+            return None;
+        }
+        let total = u16_at(p, 2)? as usize;
+        let proto = *p.get(9)?;
+        let src_ip = ipv4_at(p, 12)?;
+        let dst_ip = ipv4_at(p, 16)?;
+        let l4 = p.get(ihl..total.min(p.len()))?;
+        let src_mac = mac_string(src_mac);
+        let src = host_label(src_ip, &src_mac);
+        let dst = host_label(dst_ip, "");
+        match proto {
+            17 => {
+                let sport = u16_at(l4, 0)?;
+                let dport = u16_at(l4, 2)?;
+                let data = l4.get(8..)?;
+                let is_dhcp = matches!(sport, 67 | 68) && matches!(dport, 67 | 68);
+                if is_dhcp {
+                    parse_dhcp(data, src, dst, ts_ms)
+                } else if sport == 53 || dport == 53 {
+                    parse_dns(data, src, dst, ts_ms)
+                } else {
+                    None
+                }
+            }
+            6 => self.parse_tcp(l4, src_ip, dst_ip, ts_ms),
+            _ => None,
+        }
+    }
+
+    fn parse_tcp(
+        &mut self,
+        l4: &[u8],
+        src_ip: Ipv4Addr,
+        dst_ip: Ipv4Addr,
+        ts_ms: u64,
+    ) -> Option<Event> {
+        let sport = u16_at(l4, 0)?;
+        let dport = u16_at(l4, 2)?;
+        let seq = u32_at(l4, 4)?;
+        let ack = u32_at(l4, 8)?;
+        let data_offset = (*l4.get(12)? >> 4) as usize * 4;
+        let flags = *l4.get(13)?;
+        let window = u16_at(l4, 14)?;
+        let payload_len = l4.len().saturating_sub(data_offset);
+        let syn = flags & 0x02 != 0;
+        let fin = flags & 0x01 != 0;
+        let rst = flags & 0x04 != 0;
+        let ack_flag = flags & 0x10 != 0;
+        let key = (src_ip, sport, dst_ip, dport);
+        let reverse = (dst_ip, dport, src_ip, sport);
+        let handshake_ack = !syn && !fin && !rst && ack_flag && payload_len == 0 && self.awaiting_final_ack.remove(&key);
+        if syn && ack_flag {
+            if self.awaiting_final_ack.len() > 1024 {
+                self.awaiting_final_ack.clear();
+            }
+            self.awaiting_final_ack.insert(reverse);
+        }
+        if !(syn || fin || rst || handshake_ack) {
+            return None;
+        }
+        let names: Vec<&str> = [
+            (syn, "SYN"),
+            (fin, "FIN"),
+            (rst, "RST"),
+            (flags & 0x08 != 0, "PSH"),
+            (ack_flag, "ACK"),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, n)| *n)
+        .collect();
+        let flag_text = names.join("+");
+        let mut fields = vec![
+            field("flags", &flag_text),
+            field("src_port", sport),
+            field("dst_port", dport),
+            field("seq", seq),
+            field("ack", ack),
+            field("window", window),
+        ];
+        if syn && data_offset > 20 {
+            fields.push(field(
+                "options",
+                tcp_options(l4.get(20..data_offset).unwrap_or(&[])),
+            ));
+        }
+        Some(Event {
+            ts_ms,
+            proto: "TCP",
+            src: src_ip.to_string(),
+            dst: dst_ip.to_string(),
+            label: format!("{flag_text} :{sport}→:{dport}"),
+            fields,
+        })
+    }
+}

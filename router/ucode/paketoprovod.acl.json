@@ -1,0 +1,7 @@
+{
+	"paketoprovod": {
+		"description": "Paketoprovod lab control",
+		"read": { "ubus": { "paketoprovod": [ "status" ] } },
+		"write": { "ubus": { "paketoprovod": [ "passive", "mitm", "trace_on", "trace_off", "chaos", "chaos_off", "stop" ] } }
+	}
+}

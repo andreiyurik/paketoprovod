@@ -11,3 +11,6 @@ captures/
 *.key
 sslkeys.log
 .DS_Store
+target/
+node_modules/
+dist/
