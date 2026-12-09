@@ -9,6 +9,14 @@ pub struct Field {
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub name: &'static str,
+    pub start: usize,
+    pub end: usize,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Event {
     pub ts_ms: u64,
     pub proto: &'static str,
@@ -17,6 +25,8 @@ pub struct Event {
     pub label: String,
     pub fields: Vec<Field>,
     pub dropped: bool,
+    pub hex: String,
+    pub layers: Vec<Layer>,
 }
 
 type FlowKey = (Ipv4Addr, u16, Ipv4Addr, u16);
@@ -159,6 +169,8 @@ fn parse_arp(p: &[u8], ts_ms: u64) -> Option<Event> {
             field("target_ip", target_ip),
         ],
         dropped: false,
+        hex: String::new(),
+        layers: Vec::new(),
     })
 }
 
@@ -174,6 +186,10 @@ fn parse_dhcp(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
     let mut requested = None;
     let mut server = None;
     let mut param_list = None;
+    let mut subnet_mask = None;
+    let mut router = None;
+    let mut dns_servers = Vec::new();
+    let mut lease_secs = None;
     let mut i = 240;
     while let Some(&code) = d.get(i) {
         if code == 255 {
@@ -190,6 +206,15 @@ fn parse_dhcp(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
             12 => hostname = Some(String::from_utf8_lossy(value).into_owned()),
             50 => requested = ipv4_at(value, 0),
             54 => server = ipv4_at(value, 0),
+            1 => subnet_mask = ipv4_at(value, 0),
+            3 => router = ipv4_at(value, 0),
+            6 => {
+                dns_servers = value
+                    .chunks_exact(4)
+                    .map(|c| Ipv4Addr::new(c[0], c[1], c[2], c[3]).to_string())
+                    .collect()
+            }
+            51 => lease_secs = u32_at(value, 0),
             55 => {
                 param_list = Some(
                     value
@@ -218,6 +243,18 @@ fn parse_dhcp(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
     if let Some(v) = server {
         fields.push(field("server_id", v));
     }
+    if let Some(v) = subnet_mask {
+        fields.push(field("subnet_mask", v));
+    }
+    if let Some(v) = router {
+        fields.push(field("router", v));
+    }
+    if !dns_servers.is_empty() {
+        fields.push(field("dns_servers", dns_servers.join(", ")));
+    }
+    if let Some(v) = lease_secs {
+        fields.push(field("lease_time", format!("{v} с")));
+    }
     if let Some(v) = hostname {
         fields.push(field("hostname", v));
     }
@@ -237,6 +274,8 @@ fn parse_dhcp(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
         label,
         fields,
         dropped: false,
+        hex: String::new(),
+        layers: Vec::new(),
     })
 }
 
@@ -309,7 +348,141 @@ fn parse_dns(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
         label,
         fields,
         dropped: false,
+        hex: String::new(),
+        layers: Vec::new(),
     })
+}
+
+fn parse_icmp(l4: &[u8], src_ip: Ipv4Addr, dst_ip: Ipv4Addr, ts_ms: u64) -> Option<Event> {
+    let kind = *l4.first()?;
+    let id = u16_at(l4, 4)?;
+    let seq = u16_at(l4, 6)?;
+    let label = match kind {
+        8 => format!("Echo request (ping) → {dst_ip}"),
+        0 => format!("Echo reply от {src_ip}"),
+        _ => return None,
+    };
+    Some(Event {
+        ts_ms,
+        proto: "ICMP",
+        src: src_ip.to_string(),
+        dst: dst_ip.to_string(),
+        label,
+        fields: vec![
+            field("type", if kind == 8 { "echo request" } else { "echo reply" }),
+            field("id", format!("{id:#06x}")),
+            field("seq", seq),
+        ],
+        dropped: false,
+        hex: String::new(),
+        layers: Vec::new(),
+    })
+}
+
+fn payload_layer(start: usize, end: usize) -> Option<Layer> {
+    (end > start).then(|| Layer {
+        name: "Payload",
+        start,
+        end,
+        fields: vec![field("bytes", end - start)],
+    })
+}
+
+fn layers_of(frame: &[u8]) -> Vec<Layer> {
+    let mut layers = Vec::new();
+    let Some(ethertype) = u16_at(frame, 12) else {
+        return layers;
+    };
+    layers.push(Layer {
+        name: "Ethernet",
+        start: 0,
+        end: 14,
+        fields: vec![
+            field("dst_mac", mac_string(&frame[0..6])),
+            field("src_mac", mac_string(&frame[6..12])),
+            field("ethertype", format!("{ethertype:#06x}")),
+        ],
+    });
+    match ethertype {
+        0x0806 => {
+            if frame.len() >= 42 {
+                layers.push(Layer {
+                    name: "ARP",
+                    start: 14,
+                    end: 42,
+                    fields: Vec::new(),
+                });
+            }
+        }
+        0x0800 => {
+            let Some(&version_ihl) = frame.get(14) else {
+                return layers;
+            };
+            let ihl = (version_ihl & 0x0f) as usize * 4;
+            let ip_end = 14 + ihl;
+            let (Some(src), Some(dst), Some(&ttl), Some(&proto), Some(total)) = (
+                ipv4_at(frame, 26),
+                ipv4_at(frame, 30),
+                frame.get(22),
+                frame.get(23),
+                u16_at(frame, 16),
+            ) else {
+                return layers;
+            };
+            layers.push(Layer {
+                name: "IPv4",
+                start: 14,
+                end: ip_end.min(frame.len()),
+                fields: vec![
+                    field("src_ip", src),
+                    field("dst_ip", dst),
+                    field("ttl", ttl),
+                    field("protocol", proto),
+                ],
+            });
+            let packet_end = (14 + total as usize).min(frame.len());
+            let l4_header = match proto {
+                17 => 8,
+                1 => 8,
+                6 => frame
+                    .get(ip_end + 12)
+                    .map(|b| (b >> 4) as usize * 4)
+                    .unwrap_or(20),
+                _ => 0,
+            };
+            if l4_header > 0 && ip_end + l4_header <= packet_end {
+                let name = match proto {
+                    17 => "UDP",
+                    6 => "TCP",
+                    _ => "ICMP",
+                };
+                let fields = match proto {
+                    17 | 6 => vec![
+                        field("src_port", u16_at(frame, ip_end).unwrap_or(0)),
+                        field("dst_port", u16_at(frame, ip_end + 2).unwrap_or(0)),
+                    ],
+                    _ => Vec::new(),
+                };
+                layers.push(Layer {
+                    name,
+                    start: ip_end,
+                    end: ip_end + l4_header,
+                    fields,
+                });
+                layers.extend(payload_layer(ip_end + l4_header, packet_end));
+            }
+        }
+        _ => {}
+    }
+    layers
+}
+
+fn hex_of(frame: &[u8]) -> String {
+    frame
+        .iter()
+        .take(256)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn tcp_options(opts: &[u8]) -> String {
@@ -342,6 +515,13 @@ fn tcp_options(opts: &[u8]) -> String {
 
 impl Parser {
     pub fn parse(&mut self, frame: &[u8], ts_ms: u64) -> Option<Event> {
+        let mut event = self.parse_frame(frame, ts_ms)?;
+        event.hex = hex_of(frame);
+        event.layers = layers_of(frame);
+        Some(event)
+    }
+
+    fn parse_frame(&mut self, frame: &[u8], ts_ms: u64) -> Option<Event> {
         let ethertype = u16_at(frame, 12)?;
         let payload = frame.get(14..)?;
         match ethertype {
@@ -380,6 +560,7 @@ impl Parser {
                 }
             }
             6 => self.parse_tcp(l4, src_ip, dst_ip, ts_ms),
+            1 => parse_icmp(l4, src_ip, dst_ip, ts_ms),
             _ => None,
         }
     }
@@ -449,6 +630,8 @@ impl Parser {
             label: format!("{flag_text} :{sport}→:{dport}"),
             fields,
             dropped: false,
+        hex: String::new(),
+        layers: Vec::new(),
         })
     }
 }
