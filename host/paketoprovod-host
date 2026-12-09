@@ -1,3 +1,4 @@
+#!/bin/sh
 set -eu
 
 DEFAULT_ROUTER="root@192.168.8.1"
@@ -26,6 +27,7 @@ stream_live_decrypted_to_wireshark() {
 
 pull_captures_from_router() {
     router="${1:-$DEFAULT_ROUTER}"
+    ssh "$router" "lab-ctl save-logs" || true
     ts="$(date +%Y%m%d_%H%M%S)"
     dest="$LOCAL_CAPTURES_DIR/$ts"
     mkdir -p "$dest/raw" "$dest/decrypted" "$dest/logs" "$dest/certs"

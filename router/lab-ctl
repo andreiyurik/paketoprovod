@@ -1,3 +1,4 @@
+#!/bin/sh
 set -eu
 
 LAB_IFACE="br-lab"
@@ -106,6 +107,12 @@ disable_kernel_trace() {
     nft delete table inet "$NFT_TRACE_TABLE" 2>/dev/null || true
 }
 
+save_logs() {
+    mkdir -p "$LAB_ROOT/logs"
+    logread -e dnsmasq > "$LAB_ROOT/logs/dns_dhcp.log"
+    echo "Saved dnsmasq log to $LAB_ROOT/logs/dns_dhcp.log"
+}
+
 show_status() {
     echo "=== Processes ==="
     if [ -f "$TCPDUMP_PID_FILE" ]; then
@@ -166,11 +173,14 @@ case "$cmd" in
     trace-off)
         disable_kernel_trace
         ;;
+    save-logs)
+        save_logs
+        ;;
     stop)
         stop_all
         ;;
     *)
-        echo "Usage: lab-ctl {status|passive [ip]|mitm [ip]|chaos [delay_ms] [jitter_ms] [loss_pct]|chaos-off|trace-on [ip]|trace-off|stop}"
+        echo "Usage: lab-ctl {status|passive [ip]|mitm [ip]|chaos [delay_ms] [jitter_ms] [loss_pct]|chaos-off|trace-on [ip]|trace-off|save-logs|stop}"
         exit 1
         ;;
 esac

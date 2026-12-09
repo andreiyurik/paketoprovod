@@ -21,7 +21,7 @@
 │                                                          │
 │  br-lab (10.77.0.1)                                      │
 │    ├── tcpdump (кольцевой буфер) ──► /mnt/lab/pcap_raw/  │
-│    ├── dnsmasq (лог DNS + DHCP)  ──► /mnt/lab/logs/      │
+│    ├── dnsmasq (лог DNS + DHCP)  ──► syslog + save-logs  │
 │    ├── tc netem (delay/jitter/loss)                      │
 │    ├── nftables nftrace (рентген цепочек ядра и NAT)     │
 │    └── nftables redirect TCP 443 + block UDP 443 (QUIC)  │
