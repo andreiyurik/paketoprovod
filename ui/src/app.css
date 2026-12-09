@@ -185,3 +185,18 @@ svg .lifeline {
     animation: none;
   }
 }
+
+svg .clock {
+  fill: var(--muted);
+  font-size: 10px;
+  font-family: ui-monospace, monospace;
+}
+
+.packet:focus {
+  outline: none;
+}
+
+.packet:focus-visible rect {
+  stroke: var(--muted);
+  stroke-dasharray: 3 3;
+}
