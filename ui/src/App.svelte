@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
   import { explain } from './explain.js';
-  import { settings, task, toggleLevel } from './settings.svelte.js';
+  import { settings, task, toggleLevel, toggleTeacher, toggleProjector } from './settings.svelte.js';
   import { sessionOf, stepOf, STEP_MARKS } from './session.js';
   import Help from './Help.svelte';
   import Controls from './Controls.svelte';
@@ -163,6 +163,10 @@
     theme = theme === '' ? 'light' : theme === 'light' ? 'dark' : '';
   }
 
+  $effect(() => {
+    document.documentElement.classList.toggle('projector', settings.teacher && settings.projector);
+  });
+
   const themeLabel = $derived(theme === 'light' ? 'Светлая' : theme === 'dark' ? 'Тёмная' : 'Авто');
 </script>
 
@@ -186,6 +190,10 @@
   <button onclick={() => (stream.state.paused = !stream.state.paused)}>
     {stream.state.paused ? 'Продолжить' : 'Пауза'}
   </button>
+  <button class:on={settings.teacher} onclick={toggleTeacher} title="Режим учителя: ответы к заданиям и пропуск шагов">Учитель</button>
+  {#if settings.teacher}
+    <button class:on={settings.projector} onclick={toggleProjector} title="Крупный шрифт для проектора">Проектор</button>
+  {/if}
   <button onclick={toggleLevel} title="Уровень объяснений">{settings.level === 'simple' ? 'Просто' : 'Подробно'}</button>
   <button onclick={stream.clear}>Очистить</button>
   <button onclick={cycleTheme} title="Тема оформления">{themeLabel}</button>

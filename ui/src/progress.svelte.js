@@ -23,6 +23,11 @@ export function advance(id, total) {
   save();
 }
 
+export function resetAll() {
+  for (const id of Object.keys(progress)) delete progress[id];
+  save();
+}
+
 export function resetMission(id) {
   delete progress[id];
   save();

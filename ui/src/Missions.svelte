@@ -1,7 +1,7 @@
 <script>
   import { MISSIONS } from './missions.js';
   import { settings, task } from './settings.svelte.js';
-  import { progress, currentStep, isDone, advance, resetMission } from './progress.svelte.js';
+  import { progress, currentStep, isDone, advance, resetMission, resetAll } from './progress.svelte.js';
 
   let { events, lab, onfocus } = $props();
 
@@ -69,6 +69,11 @@
     resetStepUi();
   }
 
+  const answerKey = $derived.by(() => {
+    if (!settings.teacher || !step || step.kind === 'observe') return null;
+    return step.kind === 'choice' ? step.correct(events) : step.expected(events);
+  });
+
   const dots = (m) => m.steps.map((_, i) => (isDone(m.id) || i < currentStep(m.id) ? 'done' : i === currentStep(m.id) ? 'now' : ''));
 </script>
 
@@ -88,6 +93,9 @@
       </button>
     {/each}
   </div>
+  {#if settings.teacher}
+    <button class="link" onclick={resetAll}>Сбросить прогресс всех миссий на этом устройстве</button>
+  {/if}
 {:else}
   <button class="back" onclick={() => (openId = null)}>← Все миссии</button>
   <h2 class="mission-title">{mission.icon} {mission.title}</h2>
@@ -123,6 +131,14 @@
         </div>
       {:else}
         <p class="waiting">Ждём пакеты, чтобы подготовить варианты…</p>
+      {/if}
+
+      {#if settings.teacher}
+        <div class="teacher-key">
+          <strong>Для учителя:</strong>
+          {answerKey ?? 'ответ появится, когда в сети будут нужные пакеты'}
+          <button class="link" onclick={next}>Пропустить шаг</button>
+        </div>
       {/if}
 
       {#if step.hints}

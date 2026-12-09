@@ -773,3 +773,20 @@ svg .host-sub {
   margin: 0.5rem 0;
   font-size: 0.88rem;
 }
+
+html.projector {
+  font-size: 125%;
+}
+
+.teacher-key {
+  margin: 0.6rem 0;
+  padding: 0.5rem 0.7rem;
+  border-radius: 8px;
+  border: 1px dashed var(--c-arp);
+  font-size: 0.9rem;
+}
+
+header button.on {
+  border-color: var(--c-dhcp);
+  color: var(--c-dhcp);
+}
