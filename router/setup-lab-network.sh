@@ -21,6 +21,7 @@ configure_bridge_and_interface() {
     uci set network.br_lab=device
     uci set network.br_lab.name='br-lab'
     uci set network.br_lab.type='bridge'
+    uci set network.br_lab.bridge_empty='1'
 
     uci set network.lab=interface
     uci set network.lab.device='br-lab'

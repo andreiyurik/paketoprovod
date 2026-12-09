@@ -81,7 +81,7 @@ enable_chaos_netem() {
     jitter_ms="${2:-25}"
     loss_pct="${3:-3}"
     tc qdisc del dev "$LAB_IFACE" root 2>/dev/null || true
-    tc qdisc add dev "$LAB_IFACE" root netem delay "${delay_ms}ms" "${jitter_ms}ms" distribution normal loss "${loss_pct}%"
+    tc qdisc add dev "$LAB_IFACE" root netem delay "${delay_ms}ms" "${jitter_ms}ms" loss "${loss_pct}%"
     tc qdisc show dev "$LAB_IFACE"
 }
 
