@@ -212,7 +212,7 @@ fn encrypted_blob(len: usize, seed: u8) -> Vec<u8> {
     tls_record(0x17, &bytes)
 }
 
-pub fn scenario() -> Vec<(u64, Vec<u8>)> {
+pub fn scenario(mitm: bool) -> Vec<(u64, Vec<u8>)> {
     let tcp_syn_options = [2, 4, 0x05, 0xb4, 4, 2, 8, 10, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 3, 7];
     let tcp_synack_options = [2, 4, 0x05, 0xb4, 4, 2, 1, 1, 1, 3, 3, 7];
     let client_tcp = |seq, ack, flags, options: &[u8]| {
@@ -301,7 +301,7 @@ pub fn scenario() -> Vec<(u64, Vec<u8>)> {
             &ipv4(src_ip, CLIENT_IP, 1, &icmp_echo(0, id, 1)),
         )
     };
-    vec![
+    let mut frames = vec![
         (
             600,
             ethernet(BROADCAST_MAC, CLIENT_MAC, 0x0806, &arp(1, CLIENT_MAC, NO_IP, [0; 6], CLIENT_IP)),
@@ -366,6 +366,63 @@ pub fn scenario() -> Vec<(u64, Vec<u8>)> {
         (300, web_data(false, 7001, 2001 + login_request.len() as u32, login_response.as_bytes())),
         (1500, web_tcp(true, 2001 + login_request.len() as u32, 7001 + login_response.len() as u32, 0x11, &[])),
         (250, web_tcp(false, 7001 + login_response.len() as u32, 2002 + login_request.len() as u32, 0x11, &[])),
+    ];
+    frames.extend(bank_session(mitm));
+    frames
+}
+
+fn certificate(subject: &str, issuer: &str) -> Vec<u8> {
+    let common_name = |name: &str| {
+        let mut out = vec![0x55, 0x04, 0x03, 0x0c, name.len() as u8];
+        out.extend_from_slice(name.as_bytes());
+        out
+    };
+    let mut cert = vec![0x30, 0x82, 0x01, 0x00, 0xa0, 0x03, 0x02, 0x01, 0x02];
+    cert.extend(common_name(issuer));
+    cert.extend_from_slice(&[0x30, 0x1e, 0x17, 0x0d]);
+    cert.extend(common_name(subject));
+    cert.extend_from_slice(&[0x02, 0x01, 0x00]);
+    let mut list = vec![0, (cert.len() >> 8) as u8, cert.len() as u8];
+    list.extend_from_slice(&cert);
+    let mut body = vec![0, (list.len() >> 8) as u8, list.len() as u8];
+    body.extend_from_slice(&list);
+    tls_record(0x16, &handshake(11, &body))
+}
+
+fn server_hello_tls12() -> Vec<u8> {
+    let mut body = vec![0x03, 0x03];
+    body.extend_from_slice(&[0x55; 32]);
+    body.push(0);
+    body.extend_from_slice(&[0xc0, 0x2f]);
+    body.push(0);
+    tls_record(0x16, &handshake(2, &body))
+}
+
+fn bank_session(mitm: bool) -> Vec<(u64, Vec<u8>)> {
+    let issuer = if mitm { "Paketoprovod Lab CA" } else { "Trusted Root CA" };
+    let out = |seq, ack, flags, payload: &[u8]| {
+        let mut segment = tcp(51700, 443, seq, ack, flags, &[]);
+        segment.extend_from_slice(payload);
+        ethernet(ROUTER_MAC, CLIENT_MAC, 0x0800, &ipv4(CLIENT_IP, SERVER_IP, 6, &segment))
+    };
+    let back = |seq, ack, flags, payload: &[u8]| {
+        let mut segment = tcp(443, 51700, seq, ack, flags, &[]);
+        segment.extend_from_slice(payload);
+        ethernet(CLIENT_MAC, ROUTER_MAC, 0x0800, &ipv4(SERVER_IP, CLIENT_IP, 6, &segment))
+    };
+    let hello = client_hello("bank.test");
+    let server = server_hello_tls12();
+    let cert = certificate("bank.test", issuer);
+    let (h, s, c) = (hello.len() as u32, server.len() as u32, cert.len() as u32);
+    vec![
+        (1500, out(3000, 0, 0x02, &[])),
+        (250, back(9000, 3001, 0x12, &[])),
+        (250, out(3001, 9001, 0x10, &[])),
+        (400, out(3001, 9001, 0x18, &hello)),
+        (250, back(9001, 3001 + h, 0x18, &server)),
+        (150, back(9001 + s, 3001 + h, 0x18, &cert)),
+        (2000, out(3001 + h, 9001 + s + c, 0x11, &[])),
+        (250, back(9001 + s + c, 3002 + h, 0x11, &[])),
     ]
 }
 
@@ -376,7 +433,7 @@ mod tests {
 
     fn all_events() -> Vec<Event> {
         let mut parser = Parser::default();
-        scenario()
+        scenario(false)
             .iter()
             .filter_map(|(_, frame)| parser.parse(frame, 0))
             .collect()
@@ -449,6 +506,14 @@ mod tests {
                 "HTTP 200 OK (открытым текстом)",
                 "TCP FIN+ACK :51600→:80",
                 "TCP FIN+ACK :80→:51600",
+                "TCP SYN :51700→:443",
+                "TCP SYN+ACK :443→:51700",
+                "TCP ACK :51700→:443",
+                "TLS ClientHello → bank.test",
+                "TLS ServerHello (TLS 1.2)",
+                "TLS Certificate: bank.test ← Trusted Root CA",
+                "TCP FIN+ACK :51700→:443",
+                "TCP FIN+ACK :443→:51700",
             ]
         );
     }
@@ -472,7 +537,7 @@ mod tests {
     #[test]
     fn req_demo_004_truncated_frames_do_not_panic() {
         let mut parser = Parser::default();
-        for (_, frame) in scenario() {
+        for (_, frame) in scenario(false) {
             for cut in 0..frame.len() {
                 let _ = parser.parse(&frame[..cut], 0);
             }
@@ -559,5 +624,24 @@ mod tests {
         assert!(crate::parse::is_grease(0x2a2a));
         assert!(!crate::parse::is_grease(0x1301));
         assert!(!crate::parse::is_grease(0x0304));
+    }
+
+    #[test]
+    fn req_mitm_001_certificate_issuer_depends_on_mode() {
+        let mut parser = Parser::default();
+        let issuers: Vec<Option<String>> = [false, true]
+            .iter()
+            .map(|mitm| {
+                scenario(*mitm)
+                    .iter()
+                    .filter_map(|(_, f)| parser.parse(f, 0))
+                    .find(|e| e.label.starts_with("Certificate"))
+                    .and_then(|e| field(&e, "cert_issuer").map(str::to_string))
+            })
+            .collect();
+        assert_eq!(
+            issuers,
+            vec![Some("Trusted Root CA".to_string()), Some("Paketoprovod Lab CA".to_string())]
+        );
     }
 }

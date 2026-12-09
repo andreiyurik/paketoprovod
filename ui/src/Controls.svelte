@@ -21,6 +21,23 @@
   let jitter = $state(0);
   let loss = $state(0);
   let timer;
+  let confirming = $state(false);
+  let agreed = $state(false);
+
+  function chooseMode(mode) {
+    if (mode === 'mitm' && lab.mode !== 'mitm') {
+      confirming = true;
+      agreed = false;
+      return;
+    }
+    confirming = false;
+    stream.setMode(mode);
+  }
+
+  function confirmMitm() {
+    confirming = false;
+    stream.setMode('mitm');
+  }
 
   $effect(() => {
     delay = lab.chaos.delay;
@@ -52,11 +69,25 @@
   <div class="segmented">
     {#each MODES as [mode, title]}
       <span class="seg">
-        <button class:active={lab.mode === mode} disabled={!lab.control} onclick={() => stream.setMode(mode)}>{title}</button>
+        <button class:active={lab.mode === mode} disabled={!lab.control} onclick={() => chooseMode(mode)}>{title}</button>
         <Help term="mode_{mode}" />
       </span>
     {/each}
   </div>
+
+  {#if confirming}
+    <div class="alert">
+      <p><strong>Расшифровка трафика.</strong> Лаборатория подставит свой сертификат и сможет читать защищённый трафик подключённых устройств. Используйте только для своих устройств в учебной сети.</p>
+      <label class="agree">
+        <input type="checkbox" bind:checked={agreed} />
+        Это моё устройство, и я понимаю, что трафик будет расшифрован
+      </label>
+      <div class="presets">
+        <button disabled={!agreed} onclick={confirmMitm}>Включить</button>
+        <button onclick={() => (confirming = false)}>Отмена</button>
+      </div>
+    </div>
+  {/if}
 
   <h3>Испортить сеть</h3>
   <div class="presets">

@@ -3,7 +3,7 @@
   import { settings, task } from './settings.svelte.js';
   import { progress, currentStep, isDone, advance, resetMission } from './progress.svelte.js';
 
-  let { events, onfocus } = $props();
+  let { events, lab, onfocus } = $props();
 
   let openId = $state(null);
   let answer = $state('');
@@ -25,7 +25,7 @@
 
   $effect(() => {
     if (!mission || done || !step || step.kind !== 'observe') return;
-    if (step.done(events)) {
+    if (step.done(events, lab)) {
       advance(mission.id, mission.steps.length);
       resetStepUi();
     }

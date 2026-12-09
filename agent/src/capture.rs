@@ -141,7 +141,8 @@ pub fn run_demo(tx: Sender<String>, lab: SharedLab) -> io::Result<()> {
     let mut rng = XorShift(now_ms() | 1);
     loop {
         let mut parser = Parser::default();
-        for (base_delay_ms, frame) in demo::scenario() {
+        let mitm = lab.lock().unwrap().mode == "mitm";
+        for (base_delay_ms, frame) in demo::scenario(mitm) {
             let chaos = lab.lock().unwrap().chaos;
             sleep(Duration::from_millis(base_delay_ms + rng.jittered(chaos.delay, chaos.jitter)));
             let Some(event) = parser.parse(&frame, now_ms()) else {
