@@ -12,7 +12,7 @@
   const stream = createStream();
   onDestroy(stream.close);
 
-  const PROTOCOLS = ['ARP', 'DHCP', 'ICMP', 'DNS', 'TCP'];
+  const PROTOCOLS = ['ARP', 'DHCP', 'ICMP', 'DNS', 'TCP', 'HTTP', 'TLS'];
   const color = (proto) => `var(--c-${proto.toLowerCase()})`;
   const COLUMN = 170;
   const ROW = 46;
@@ -296,6 +296,11 @@
       <p class="time">{clock(selected.ts_ms)} · {selected.from} → {selected.to}</p>
       {#if explain(selected, settings.level)}
         <p class="explain">{explain(selected, settings.level)}</p>
+      {/if}
+      {#if selected.proto === 'HTTP' && selected.fields.some((f) => f.name === 'body' && /pass/i.test(f.value))}
+        <p class="alert">⚠️ Пароль виден прямо в пакете. Так его прочитает любой, кто «слушает» сеть: сосед по Wi-Fi, владелец роутера, провайдер.</p>
+      {:else if selected.proto === 'TLS' && selected.fields.some((f) => f.name === 'tls_stage' && f.value === 'data')}
+        <p class="alert safe">🔒 Содержимое скрыто. Видны только размер и время, а не то, что внутри.</p>
       {/if}
       <dl>
         {#each selected.fields as field}

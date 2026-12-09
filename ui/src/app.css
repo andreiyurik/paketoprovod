@@ -10,6 +10,8 @@
   --c-dns: #4fb477;
   --c-tcp: #c76ad0;
   --c-icmp: #e8795b;
+  --c-http: #f0584f;
+  --c-tls: #34c38f;
   --c-drop: #ef5b5b;
   font-family: ui-sans-serif, system-ui, sans-serif;
 }
@@ -27,6 +29,8 @@
     --c-dns: #1f8049;
     --c-tcp: #9333a0;
     --c-icmp: #b8431f;
+  --c-http: #c62828;
+  --c-tls: #17794e;
     --c-drop: #c62828;
   }
 }
@@ -43,6 +47,8 @@
   --c-dns: #1f8049;
   --c-tcp: #9333a0;
   --c-icmp: #b8431f;
+  --c-http: #c62828;
+  --c-tls: #17794e;
   --c-drop: #c62828;
 }
 
@@ -745,4 +751,17 @@ svg .host-sub {
   fill: var(--muted);
   font-size: 11px;
   font-family: ui-monospace, monospace;
+}
+
+.alert {
+  margin: 0.6rem 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--c-http);
+  background: color-mix(in srgb, var(--c-http) 14%, transparent);
+  font-size: 0.9rem;
+}
+.alert.safe {
+  border-color: var(--c-tls);
+  background: color-mix(in srgb, var(--c-tls) 14%, transparent);
 }
