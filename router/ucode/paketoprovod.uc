@@ -3,7 +3,7 @@
 import { popen } from 'fs';
 
 const LAB_CTL = '/usr/bin/lab-ctl';
-const IPV4 = /^([0-9]{1,3}\.){3}[0-9]{1,3}$/;
+const IPV4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$/;
 
 function run(args) {
 	let handle = popen(`${LAB_CTL} ${args} 2>&1`, 'r');
@@ -19,9 +19,11 @@ function valid_target(ip) {
 }
 
 function bounded(value, low, high, fallback) {
-	let number = +value;
-	if (value == null || number != number || number < low || number > high)
+	if (value == null)
 		return fallback;
+	let number = +value;
+	if (number != number || number < low || number > high)
+		return null;
 	return number;
 }
 
@@ -57,6 +59,8 @@ const methods = {
 			let delay = bounded(req.args.delay, 0, 5000, 120);
 			let jitter = bounded(req.args.jitter, 0, 2000, 25);
 			let loss = bounded(req.args.loss, 0, 100, 3);
+			if (delay == null || jitter == null || loss == null)
+				return { ok: false, output: 'value out of range' };
 			return run(`chaos ${int(delay)} ${int(jitter)} ${int(loss)}`);
 		}
 	},

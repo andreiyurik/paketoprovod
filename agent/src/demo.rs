@@ -553,4 +553,11 @@ mod tests {
             .collect();
         assert!(plain.contains("password=qwerty123"));
     }
+
+    #[test]
+    fn req_tls_004_grease_values_are_ignored() {
+        assert!(crate::parse::is_grease(0x2a2a));
+        assert!(!crate::parse::is_grease(0x1301));
+        assert!(!crate::parse::is_grease(0x0304));
+    }
 }

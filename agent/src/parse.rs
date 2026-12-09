@@ -541,6 +541,10 @@ struct Extensions {
     versions: Vec<u16>,
 }
 
+pub fn is_grease(v: u16) -> bool {
+    v >> 8 == v & 0xff && v & 0x0f0f == 0x0a0a
+}
+
 fn tls_extensions(mut d: &[u8]) -> Extensions {
     let mut out = Extensions {
         sni: None,
@@ -603,13 +607,20 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
                         .get(pos + 2..pos + 2 + ciphers_len)?
                         .chunks_exact(2)
                         .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .filter(|c| !is_grease(*c))
                         .collect();
                     pos += 2 + ciphers_len;
                     let comp_len = *hs.get(pos)? as usize;
                     pos += 1 + comp_len;
                     let ext_len = u16_at(hs, pos)? as usize;
                     let ext = tls_extensions(hs.get(pos + 2..(pos + 2 + ext_len).min(hs.len()))?);
-                    let best = ext.versions.iter().copied().filter(|v| *v < 0x7f00).max().unwrap_or(version);
+                    let best = ext
+                        .versions
+                        .iter()
+                        .copied()
+                        .filter(|v| (0x0300..=0x0304).contains(v))
+                        .max()
+                        .unwrap_or(version);
                     let sni = ext.sni.clone().unwrap_or_else(|| "—".to_string());
                     fields.push(field("tls_version", tls_version_name(best)));
                     fields.push(field("sni", &sni));

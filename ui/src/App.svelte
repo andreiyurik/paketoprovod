@@ -118,7 +118,9 @@
     for (const event of visible) {
       const session = sessionOf(event);
       if (session.key !== previous && session.title) {
-        const title = hosts.reduce((t, host) => t.replaceAll(host, hostInfo(host).title), session.title);
+        const title = hosts.length
+          ? session.title.replace(new RegExp([...hosts].sort((a, b) => b.length - a.length).map((h) => h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g'), (h) => hostInfo(h).title)
+          : session.title;
         items.push({ kind: 'header', y, title, id: `h-${event.id}` });
         y += HEADER;
       }

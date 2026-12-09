@@ -1,4 +1,5 @@
 const MAX_EVENTS = 600;
+let sequence = 0;
 
 async function call(path, body) {
   const response = await fetch(path, {
@@ -53,7 +54,7 @@ export function createStream() {
     socket.onmessage = (message) => {
       if (state.paused) return;
       const event = JSON.parse(message.data);
-      event.id = crypto.randomUUID();
+      event.id = ++sequence;
       state.events.push(event);
       if (state.events.length > MAX_EVENTS) state.events.shift();
     };
