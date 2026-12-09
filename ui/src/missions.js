@@ -25,6 +25,15 @@ const dnsQuery = (events) => findLast(events, (e) => e.proto === 'DNS' && e.labe
 const dnsAnswer = (events) =>
   findLast(events, (e) => e.proto === 'DNS' && e.fields.some((f) => f.name === 'answer' && f.value.startsWith('A ')));
 
+const httpLogin = (events) =>
+  findLast(events, (e) => e.proto === 'HTTP' && field(e, 'method') === 'POST' && !!field(e, 'body'));
+const formValue = (event, name) => {
+  const body = event && field(event, 'body');
+  const pair = body && body.split('&').find((p) => p.startsWith(`${name}=`));
+  return pair ? pair.slice(name.length + 1) : null;
+};
+const clientHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ClientHello'));
+const serverHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ServerHello'));
 const NOT_KNOWN_HERE = 'MAC самого сервера (в этой сети его не знает никто)';
 
 export const MISSIONS = [
@@ -217,6 +226,117 @@ export const MISSIONS = [
         correct: () => 'Любой, кто видит трафик сети: роутер, провайдер, владелец Wi-Fi',
         hints: ['Вы только что прочитали запрос сами, просто глядя на сеть.', 'Шифрования здесь нет.'],
         why: 'Поэтому есть DNS-over-HTTPS (DoH): он прячет вопросы внутри обычного HTTPS. Минус — теперь про ваши сайты знает DoH-провайдер, а не провайдер интернета. Это компромисс, а не волшебство.'
+      }
+    ]
+  },
+  {
+    id: 'postcard',
+    icon: '📮',
+    title: 'Открытка',
+    summary: 'HTTP: что видит тот, кто слушает сеть в кафе',
+    story: {
+      simple:
+        'Представьте, что вы отправляете письмо без конверта: открыткой. Любой почтальон, сосед по очереди или человек за соседним столиком в кафе может прочитать текст. Так работает обычный HTTP.',
+      detailed:
+        'HTTP передаёт запросы и ответы без шифрования. Любой узел на пути (общий Wi-Fi, провайдер, взломанный роутер) может прочитать адрес страницы, cookie и данные форм и при желании изменить ответ. Здесь вы сами станете этим «шпионом в кафе».'
+    },
+    steps: [
+      {
+        kind: 'observe',
+        text: 'Отправьте форму входа на сайте по HTTP (в демо она отправится сама). Дождитесь пакета HTTP POST.',
+        focus: { proto: 'HTTP', text: 'POST' },
+        done: (events) => !!httpLogin(events)
+      },
+      {
+        kind: 'text',
+        text: 'Какое имя пользователя ввёл человек? Найдите его в теле запроса (body).',
+        focus: { proto: 'HTTP', text: 'POST', field: 'body' },
+        expected: (events) => formValue(httpLogin(events), 'user'),
+        hints: ['Откройте пакет HTTP POST.', 'Поле body содержит пары имя=значение.', 'Ищите user=…'],
+        why: 'Вы прочитали это, просто глядя на сеть. Никакого взлома не потребовалось.'
+      },
+      {
+        kind: 'text',
+        text: 'А какой у него пароль?',
+        focus: { proto: 'HTTP', text: 'POST', field: 'body' },
+        expected: (events) => formValue(httpLogin(events), 'password'),
+        hints: ['Тот же пакет, поле body.', 'Ищите password=…'],
+        why: 'Пароль лежит открытым текстом. Поэтому нельзя вводить пароли на сайтах с HTTP, особенно в общем Wi-Fi.'
+      },
+      {
+        kind: 'choice',
+        text: 'Кто на пути мог бы прочитать этот пароль?',
+        focus: { proto: 'HTTP', text: 'POST' },
+        options: () => [
+          'Только сам сайт',
+          'Любой, кто видит трафик: роутер, провайдер, сосед по Wi-Fi',
+          'Никто, пароли всегда скрыты'
+        ],
+        correct: () => 'Любой, кто видит трафик: роутер, провайдер, сосед по Wi-Fi',
+        hints: ['Вы только что сделали это сами.'],
+        why: 'Отсюда правило: чувствительные данные только по HTTPS. Следующая миссия покажет, что видно в этом случае.'
+      }
+    ]
+  },
+  {
+    id: 'envelope',
+    icon: '✉️',
+    title: 'Запечатанный конверт',
+    summary: 'HTTPS: что скрыто и что всё-таки видно',
+    story: {
+      simple:
+        'HTTPS кладёт письмо в запечатанный конверт. Содержимое не прочитать. Но на конверте остаются адрес получателя и размер. Давайте посмотрим, что именно видно.',
+      detailed:
+        'TLS шифрует данные приложения, но рукопожатие начинается открыто: ClientHello содержит версию, шифры и имя сайта (SNI). После обмена ключами видны только размеры и время записей. Метаданные остаются: кто, к кому, когда и сколько.'
+    },
+    steps: [
+      {
+        kind: 'observe',
+        text: 'Откройте сайт по HTTPS. Дождитесь пакета TLS ClientHello.',
+        focus: { proto: 'TLS', text: 'ClientHello' },
+        done: (events) => !!clientHello(events)
+      },
+      {
+        kind: 'text',
+        text: 'Какой сайт открывает телефон? Имя видно открытым текстом в поле sni.',
+        focus: { proto: 'TLS', text: 'ClientHello', field: 'sni' },
+        expected: (events) => clientHello(events) && field(clientHello(events), 'sni'),
+        hints: ['Откройте пакет ClientHello.', 'Поле sni.'],
+        why: 'Даже при HTTPS наблюдатель знает, какие сайты вы посещаете (но не какие страницы и что на них).'
+      },
+      {
+        kind: 'text',
+        text: 'Какая версия TLS согласована? Посмотрите ServerHello.',
+        focus: { proto: 'TLS', text: 'ServerHello', field: 'tls_version' },
+        expected: (events) => serverHello(events) && field(serverHello(events), 'tls_version'),
+        hints: ['Откройте пакет ServerHello.', 'Поле tls_version.'],
+        why: 'Чем новее версия, тем меньше открытых данных и тем надёжнее шифры.'
+      },
+      {
+        kind: 'choice',
+        text: 'Откройте пакет Application Data и слой TLS. Что вы видите в ASCII-столбце?',
+        focus: { proto: 'TLS', text: 'Application Data' },
+        options: () => [
+          'Читаемый текст страницы',
+          'Случайную кашу из байтов: содержимое зашифровано',
+          'Только пароль'
+        ],
+        correct: () => 'Случайную кашу из байтов: содержимое зашифровано',
+        hints: ['Сравните с пакетом HTTP POST из прошлой миссии.'],
+        why: 'Шпион в кафе видит лишь, что вы разговариваете с example.org, и сколько данных передано. Содержимое защищено.'
+      },
+      {
+        kind: 'text',
+        text: 'Сколько байт зашифрованных данных в самом большом пакете Application Data?',
+        focus: { proto: 'TLS', text: 'Application Data', field: 'encrypted_bytes' },
+        expected: (events) => {
+          const sizes = events
+            .filter((e) => e.proto === 'TLS' && e.fields.some((f) => f.name === 'tls_stage' && f.value === 'data'))
+            .map((e) => Number(field(e, 'encrypted_bytes')));
+          return sizes.length ? String(Math.max(...sizes)) : null;
+        },
+        hints: ['Поле encrypted_bytes в каждом пакете Application Data.', 'Сравните размеры и выберите большее.'],
+        why: 'Размер и время утекают даже при шифровании. По ним иногда угадывают, какое видео или страницу открыл человек.'
       }
     ]
   }

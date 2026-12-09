@@ -10,7 +10,9 @@
     TCP: 'TCP',
     ICMP: 'ICMP',
     ARP: 'ARP',
-    Payload: 'Содержимое'
+    Payload: 'Содержимое',
+    HTTP: 'Содержимое · HTTP (читается!)',
+    TLS: 'Содержимое · TLS (зашифровано)'
   };
 
   let active = $state(-1);

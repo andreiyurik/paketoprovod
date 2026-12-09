@@ -513,11 +513,218 @@ fn tcp_options(opts: &[u8]) -> String {
     out.join(" ")
 }
 
+fn tls_version_name(v: u16) -> String {
+    match v {
+        0x0304 => "TLS 1.3".to_string(),
+        0x0303 => "TLS 1.2".to_string(),
+        0x0302 => "TLS 1.1".to_string(),
+        0x0301 => "TLS 1.0".to_string(),
+        other => format!("0x{other:04x}"),
+    }
+}
+
+fn tls_cipher_name(c: u16) -> String {
+    match c {
+        0x1301 => "TLS_AES_128_GCM_SHA256".to_string(),
+        0x1302 => "TLS_AES_256_GCM_SHA384".to_string(),
+        0x1303 => "TLS_CHACHA20_POLY1305_SHA256".to_string(),
+        0xc02b => "ECDHE-ECDSA-AES128-GCM-SHA256".to_string(),
+        0xc02f => "ECDHE-RSA-AES128-GCM-SHA256".to_string(),
+        0xc030 => "ECDHE-RSA-AES256-GCM-SHA384".to_string(),
+        other => format!("0x{other:04x}"),
+    }
+}
+
+struct Extensions {
+    sni: Option<String>,
+    alpn: Vec<String>,
+    versions: Vec<u16>,
+}
+
+fn tls_extensions(mut d: &[u8]) -> Extensions {
+    let mut out = Extensions {
+        sni: None,
+        alpn: Vec::new(),
+        versions: Vec::new(),
+    };
+    while d.len() >= 4 {
+        let kind = u16::from_be_bytes([d[0], d[1]]);
+        let len = u16::from_be_bytes([d[2], d[3]]) as usize;
+        let Some(body) = d.get(4..4 + len) else { break };
+        match kind {
+            0 if body.len() >= 5 => {
+                let n = u16::from_be_bytes([body[3], body[4]]) as usize;
+                out.sni = body
+                    .get(5..5 + n)
+                    .map(|b| String::from_utf8_lossy(b).into_owned());
+            }
+            16 if body.len() >= 2 => {
+                let mut rest = &body[2..];
+                while let Some((&n, tail)) = rest.split_first() {
+                    let Some(name) = tail.get(..n as usize) else { break };
+                    out.alpn.push(String::from_utf8_lossy(name).into_owned());
+                    rest = &tail[n as usize..];
+                }
+            }
+            43 if !body.is_empty() => {
+                let list = if body.len() == 2 { body } else { &body[1..] };
+                out.versions = list
+                    .chunks_exact(2)
+                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    .collect();
+            }
+            _ => {}
+        }
+        d = &d[4 + len..];
+    }
+    out
+}
+
+fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -> Option<Event> {
+    let record = *data.first()?;
+    let record_version = u16_at(data, 1)?;
+    let record_len = u16_at(data, 3)? as usize;
+    if !(0x0301..=0x0304).contains(&record_version) || !matches!(record, 0x14 | 0x15 | 0x16 | 0x17) {
+        return None;
+    }
+    let mut fields = base;
+    let (label, kind): (String, &str) = match record {
+        0x16 => {
+            let hs = data.get(5..)?;
+            let hs_type = *hs.first()?;
+            let version = u16_at(hs, 4)?;
+            let mut pos = 38;
+            let session_len = *hs.get(pos)? as usize;
+            pos += 1 + session_len;
+            match hs_type {
+                1 => {
+                    let ciphers_len = u16_at(hs, pos)? as usize;
+                    let ciphers: Vec<u16> = hs
+                        .get(pos + 2..pos + 2 + ciphers_len)?
+                        .chunks_exact(2)
+                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .collect();
+                    pos += 2 + ciphers_len;
+                    let comp_len = *hs.get(pos)? as usize;
+                    pos += 1 + comp_len;
+                    let ext_len = u16_at(hs, pos)? as usize;
+                    let ext = tls_extensions(hs.get(pos + 2..(pos + 2 + ext_len).min(hs.len()))?);
+                    let best = ext.versions.iter().copied().filter(|v| *v < 0x7f00).max().unwrap_or(version);
+                    let sni = ext.sni.clone().unwrap_or_else(|| "—".to_string());
+                    fields.push(field("tls_version", tls_version_name(best)));
+                    fields.push(field("sni", &sni));
+                    if !ext.alpn.is_empty() {
+                        fields.push(field("alpn", ext.alpn.join(", ")));
+                    }
+                    fields.push(field("cipher_count", ciphers.len()));
+                    if let Some(first) = ciphers.first() {
+                        fields.push(field("cipher_first", tls_cipher_name(*first)));
+                    }
+                    (format!("ClientHello → {sni}"), "hello")
+                }
+                2 => {
+                    let cipher = u16_at(hs, pos)?;
+                    let comp_end = pos + 3;
+                    let ext_len = u16_at(hs, comp_end)? as usize;
+                    let ext = tls_extensions(hs.get(comp_end + 2..(comp_end + 2 + ext_len).min(hs.len()))?);
+                    let negotiated = ext.versions.first().copied().unwrap_or(version);
+                    fields.push(field("tls_version", tls_version_name(negotiated)));
+                    fields.push(field("cipher", tls_cipher_name(cipher)));
+                    (format!("ServerHello ({})", tls_version_name(negotiated)), "hello")
+                }
+                11 => ("Certificate".to_string(), "cert"),
+                _ => return None,
+            }
+        }
+        0x17 => {
+            fields.push(field("encrypted_bytes", record_len));
+            (format!("Application Data 🔒 {record_len} Б"), "data")
+        }
+        0x15 => ("Alert".to_string(), "alert"),
+        _ => return None,
+    };
+    fields.push(field("tls_stage", kind));
+    Some(Event {
+        ts_ms,
+        proto: "TLS",
+        src: src.to_string(),
+        dst: dst.to_string(),
+        label,
+        fields,
+        dropped: false,
+        hex: String::new(),
+        layers: Vec::new(),
+    })
+}
+
+fn parse_http(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -> Option<Event> {
+    let text = std::str::from_utf8(data).ok().or_else(|| {
+        let cut = data.iter().position(|b| !b.is_ascii())?;
+        std::str::from_utf8(&data[..cut]).ok()
+    })?;
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text, ""));
+    let mut lines = head.lines();
+    let first = lines.next()?;
+    let header = |name: &str| {
+        head.lines()
+            .skip(1)
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+            })
+    };
+    let mut fields = base;
+    let label;
+    if first.starts_with("HTTP/1.") {
+        let status = first.split_once(' ')?.1.to_string();
+        fields.push(field("status", &status));
+        if let Some(t) = header("content-type") {
+            fields.push(field("content_type", t));
+        }
+        label = format!("{status} (открытым текстом)");
+    } else {
+        let mut parts = first.split(' ');
+        let method = parts.next()?;
+        let path = parts.next()?;
+        if !matches!(method, "GET" | "POST" | "PUT" | "DELETE" | "HEAD" | "OPTIONS") || !parts.next()?.starts_with("HTTP/1.") {
+            return None;
+        }
+        fields.push(field("method", method));
+        fields.push(field("path", path));
+        if let Some(host) = header("host") {
+            fields.push(field("host", host));
+        }
+        if let Some(cookie) = header("cookie") {
+            fields.push(field("cookie", cookie));
+        }
+        if !body.is_empty() {
+            fields.push(field("body", body));
+        }
+        label = format!("{method} {path} (открытым текстом)");
+    }
+    Some(Event {
+        ts_ms,
+        proto: "HTTP",
+        src: src.to_string(),
+        dst: dst.to_string(),
+        label,
+        fields,
+        dropped: false,
+        hex: String::new(),
+        layers: Vec::new(),
+    })
+}
+
 impl Parser {
     pub fn parse(&mut self, frame: &[u8], ts_ms: u64) -> Option<Event> {
         let mut event = self.parse_frame(frame, ts_ms)?;
         event.hex = hex_of(frame);
         event.layers = layers_of(frame);
+        if matches!(event.proto, "HTTP" | "TLS") {
+            if let Some(last) = event.layers.last_mut().filter(|l| l.name == "Payload") {
+                last.name = event.proto;
+            }
+        }
         Some(event)
     }
 
@@ -592,6 +799,18 @@ impl Parser {
                 self.awaiting_final_ack.clear();
             }
             self.awaiting_final_ack.insert(reverse);
+        }
+        if payload_len > 0 && !syn && !rst {
+            let data = l4.get(data_offset..)?;
+            let base = vec![
+                field("src_port", sport),
+                field("dst_port", dport),
+                field("seq", seq),
+                field("ack", ack),
+            ];
+            let (src, dst) = (src_ip.to_string(), dst_ip.to_string());
+            return parse_tls(data, base.clone(), &src, &dst, ts_ms)
+                .or_else(|| parse_http(data, base, &src, &dst, ts_ms));
         }
         if !(syn || fin || rst || handshake_ack) {
             return None;

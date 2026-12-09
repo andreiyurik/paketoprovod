@@ -147,6 +147,71 @@ fn router_to_client_udp(sport: u16, dport: u16, dst_ip: [u8; 4], payload: &[u8])
 
 const DHCP_LEASE_OPTIONS_TTL: [u8; 4] = 3600u32.to_be_bytes();
 
+fn client_hello(sni: &str) -> Vec<u8> {
+    let mut ext = Vec::new();
+    let name = sni.as_bytes();
+    let mut sni_body = Vec::new();
+    sni_body.extend_from_slice(&((name.len() + 3) as u16).to_be_bytes());
+    sni_body.push(0);
+    sni_body.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    sni_body.extend_from_slice(name);
+    ext.extend_from_slice(&0u16.to_be_bytes());
+    ext.extend_from_slice(&(sni_body.len() as u16).to_be_bytes());
+    ext.extend_from_slice(&sni_body);
+    let alpn = [0, 12, 2, b'h', b'2', 8, b'h', b't', b't', b'p', b'/', b'1', b'.', b'1'];
+    ext.extend_from_slice(&16u16.to_be_bytes());
+    ext.extend_from_slice(&(alpn.len() as u16).to_be_bytes());
+    ext.extend_from_slice(&alpn);
+    let versions = [4, 0x03, 0x04, 0x03, 0x03];
+    ext.extend_from_slice(&43u16.to_be_bytes());
+    ext.extend_from_slice(&(versions.len() as u16).to_be_bytes());
+    ext.extend_from_slice(&versions);
+    let mut body = vec![0x03, 0x03];
+    body.extend_from_slice(&[0x42; 32]);
+    body.push(0);
+    body.extend_from_slice(&6u16.to_be_bytes());
+    body.extend_from_slice(&[0x13, 0x02, 0x13, 0x01, 0xc0, 0x2f]);
+    body.extend_from_slice(&[1, 0]);
+    body.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+    body.extend_from_slice(&ext);
+    tls_record(0x16, &handshake(1, &body))
+}
+
+fn server_hello() -> Vec<u8> {
+    let mut ext = Vec::new();
+    ext.extend_from_slice(&43u16.to_be_bytes());
+    ext.extend_from_slice(&2u16.to_be_bytes());
+    ext.extend_from_slice(&[0x03, 0x04]);
+    let mut body = vec![0x03, 0x03];
+    body.extend_from_slice(&[0x77; 32]);
+    body.push(0);
+    body.extend_from_slice(&[0x13, 0x02]);
+    body.push(0);
+    body.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+    body.extend_from_slice(&ext);
+    tls_record(0x16, &handshake(2, &body))
+}
+
+fn handshake(kind: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![kind, 0, (body.len() >> 8) as u8, body.len() as u8];
+    out.extend_from_slice(body);
+    out
+}
+
+fn tls_record(kind: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![kind, 0x03, 0x03];
+    out.extend_from_slice(&(body.len() as u16).to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+fn encrypted_blob(len: usize, seed: u8) -> Vec<u8> {
+    let bytes: Vec<u8> = (0..len)
+        .map(|i| (i as u8).wrapping_mul(167).wrapping_add(seed).rotate_left((i % 7) as u32))
+        .collect();
+    tls_record(0x17, &bytes)
+}
+
 pub fn scenario() -> Vec<(u64, Vec<u8>)> {
     let tcp_syn_options = [2, 4, 0x05, 0xb4, 4, 2, 8, 10, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 3, 7];
     let tcp_synack_options = [2, 4, 0x05, 0xb4, 4, 2, 1, 1, 1, 3, 3, 7];
@@ -166,6 +231,39 @@ pub fn scenario() -> Vec<(u64, Vec<u8>)> {
             &ipv4(SERVER_IP, CLIENT_IP, 6, &tcp(443, 51514, seq, ack, flags, options)),
         )
     };
+    let client_data = |seq, ack, payload: &[u8]| {
+        let mut segment = tcp(51514, 443, seq, ack, 0x18, &[]);
+        segment.extend_from_slice(payload);
+        ethernet(ROUTER_MAC, CLIENT_MAC, 0x0800, &ipv4(CLIENT_IP, SERVER_IP, 6, &segment))
+    };
+    let server_data = |seq, ack, payload: &[u8]| {
+        let mut segment = tcp(443, 51514, seq, ack, 0x18, &[]);
+        segment.extend_from_slice(payload);
+        ethernet(CLIENT_MAC, ROUTER_MAC, 0x0800, &ipv4(SERVER_IP, CLIENT_IP, 6, &segment))
+    };
+    let web_tcp = |outbound: bool, seq, ack, flags, options: &[u8]| {
+        if outbound {
+            ethernet(ROUTER_MAC, CLIENT_MAC, 0x0800, &ipv4(CLIENT_IP, SERVER_IP, 6, &tcp(51600, 80, seq, ack, flags, options)))
+        } else {
+            ethernet(CLIENT_MAC, ROUTER_MAC, 0x0800, &ipv4(SERVER_IP, CLIENT_IP, 6, &tcp(80, 51600, seq, ack, flags, options)))
+        }
+    };
+    let web_data = |outbound: bool, seq, ack, payload: &[u8]| {
+        let mut segment = tcp(if outbound { 51600 } else { 80 }, if outbound { 80 } else { 51600 }, seq, ack, 0x18, &[]);
+        segment.extend_from_slice(payload);
+        if outbound {
+            ethernet(ROUTER_MAC, CLIENT_MAC, 0x0800, &ipv4(CLIENT_IP, SERVER_IP, 6, &segment))
+        } else {
+            ethernet(CLIENT_MAC, ROUTER_MAC, 0x0800, &ipv4(SERVER_IP, CLIENT_IP, 6, &segment))
+        }
+    };
+    let login_body = "user=anna&password=qwerty123";
+    let login_request = format!(
+        "POST /login HTTP/1.1\r\nHost: school-portal.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{}",
+        login_body.len(),
+        login_body
+    );
+    let login_response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<h1>Welcome, anna</h1>".to_string();
     let lease_options = |kind: u8| -> Vec<(u8, Vec<u8>)> {
         vec![
             (53, vec![kind]),
@@ -255,8 +353,19 @@ pub fn scenario() -> Vec<(u64, Vec<u8>)> {
         (700, client_tcp(1000, 0, 0x02, &tcp_syn_options)),
         (250, server_tcp(5000, 1001, 0x12, &tcp_synack_options)),
         (250, client_tcp(1001, 5001, 0x10, &[])),
-        (2500, client_tcp(1200, 5900, 0x11, &[])),
-        (250, server_tcp(5900, 1201, 0x11, &[])),
+        (400, client_data(1001, 5001, &client_hello("example.org"))),
+        (250, server_data(5001, 1001 + 250, &server_hello())),
+        (300, client_data(1251, 5100, &encrypted_blob(96, 3))),
+        (300, server_data(5100, 1347, &encrypted_blob(1200, 9))),
+        (2500, client_tcp(1347, 6300, 0x11, &[])),
+        (250, server_tcp(6300, 1348, 0x11, &[])),
+        (1500, web_tcp(true, 2000, 0, 0x02, &tcp_syn_options)),
+        (250, web_tcp(false, 7000, 2001, 0x12, &tcp_synack_options)),
+        (250, web_tcp(true, 2001, 7001, 0x10, &[])),
+        (500, web_data(true, 2001, 7001, login_request.as_bytes())),
+        (300, web_data(false, 7001, 2001 + login_request.len() as u32, login_response.as_bytes())),
+        (1500, web_tcp(true, 2001 + login_request.len() as u32, 7001 + login_response.len() as u32, 0x11, &[])),
+        (250, web_tcp(false, 7001 + login_response.len() as u32, 2002 + login_request.len() as u32, 0x11, &[])),
     ]
 }
 
@@ -327,8 +436,19 @@ mod tests {
                 "TCP SYN :51514→:443",
                 "TCP SYN+ACK :443→:51514",
                 "TCP ACK :51514→:443",
+                "TLS ClientHello → example.org",
+                "TLS ServerHello (TLS 1.3)",
+                "TLS Application Data 🔒 96 Б",
+                "TLS Application Data 🔒 1200 Б",
                 "TCP FIN+ACK :51514→:443",
                 "TCP FIN+ACK :443→:51514",
+                "TCP SYN :51600→:80",
+                "TCP SYN+ACK :80→:51600",
+                "TCP ACK :51600→:80",
+                "HTTP POST /login (открытым текстом)",
+                "HTTP 200 OK (открытым текстом)",
+                "TCP FIN+ACK :51600→:80",
+                "TCP FIN+ACK :80→:51600",
             ]
         );
     }
@@ -395,5 +515,42 @@ mod tests {
             assert_eq!(event.layers[0].name, "Ethernet");
             assert_eq!(event.layers[0].start, 0);
         }
+    }
+
+    #[test]
+    fn req_tls_001_client_hello_exposes_sni_version_and_alpn() {
+        let events = all_events();
+        let hello = find(&events, "ClientHello");
+        assert_eq!(field(hello, "sni"), Some("example.org"));
+        assert_eq!(field(hello, "tls_version"), Some("TLS 1.3"));
+        assert_eq!(field(hello, "alpn"), Some("h2, http/1.1"));
+        assert_eq!(field(hello, "cipher_count"), Some("3"));
+    }
+
+    #[test]
+    fn req_tls_002_server_hello_exposes_negotiated_cipher() {
+        let events = all_events();
+        let hello = find(&events, "ServerHello");
+        assert_eq!(field(hello, "cipher"), Some("TLS_AES_256_GCM_SHA384"));
+    }
+
+    #[test]
+    fn req_tls_003_application_data_hides_content_but_shows_size() {
+        let events = all_events();
+        let data = find(&events, "Application Data");
+        assert_eq!(field(data, "encrypted_bytes"), Some("96"));
+        assert!(data.layers.iter().any(|l| l.name == "TLS"));
+    }
+
+    #[test]
+    fn req_http_001_login_form_is_readable_on_the_wire() {
+        let events = all_events();
+        let request = find(&events, "POST /login");
+        assert_eq!(field(request, "host"), Some("school-portal.test"));
+        assert_eq!(field(request, "body"), Some("user=anna&password=qwerty123"));
+        let plain: String = (0..request.hex.len() / 2)
+            .map(|i| u8::from_str_radix(&request.hex[i * 2..i * 2 + 2], 16).unwrap() as char)
+            .collect();
+        assert!(plain.contains("password=qwerty123"));
     }
 }
