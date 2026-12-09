@@ -17,7 +17,7 @@
   const COLUMN = 170;
   const ROW = 46;
   const HEADER = 30;
-  const TOP = 56;
+  const TOP = 68;
   const LAB_ROUTER = '10.77.0.1';
 
   let enabled = $state(new Set(PROTOCOLS));
@@ -75,6 +75,42 @@
       .map(([h]) => h);
   });
 
+  const hostNames = $derived.by(() => {
+    const names = new Map();
+    for (const event of stream.state.events) {
+      if (event.proto !== 'DNS') continue;
+      const qname = event.fields.find((f) => f.name === 'qname')?.value;
+      for (const f of event.fields) {
+        if (f.name === 'answer' && f.value.startsWith('A ')) names.set(f.value.slice(2), qname);
+      }
+    }
+    return names;
+  });
+
+  const deviceNames = $derived.by(() => {
+    const byMac = new Map();
+    const clients = new Map();
+    for (const event of stream.state.events) {
+      if (event.proto !== 'DHCP') continue;
+      const get = (name) => event.fields.find((f) => f.name === name)?.value;
+      const mac = get('client_mac');
+      if (get('hostname')) byMac.set(mac, get('hostname'));
+      if (get('message') === 'ACK' && get('your_ip')) clients.set(get('your_ip'), byMac.get(mac) ?? '');
+    }
+    return clients;
+  });
+
+  function hostInfo(host) {
+    if (host === 'broadcast') return { icon: '📢', title: 'Все в сети', sub: 'broadcast', term: 'host_broadcast' };
+    if (host === LAB_ROUTER) return { icon: '🚪', title: 'Роутер (шлюз)', sub: host, term: 'host_router' };
+    if (deviceNames.has(host)) {
+      return { icon: '📱', title: deviceNames.get(host) || 'Ваше устройство', sub: host, term: 'host_you' };
+    }
+    if (host.startsWith('10.77.0.')) return { icon: '💻', title: 'Сосед по сети', sub: host, term: 'host_neighbor' };
+    if (host.includes(':')) return { icon: '📱', title: 'Устройство без адреса', sub: host, term: 'host_device' };
+    return { icon: '🌐', title: hostNames.get(host) ?? 'Сайт в интернете', sub: host, term: 'host_internet' };
+  }
+
   const layout = $derived.by(() => {
     const items = [];
     let y = TOP;
@@ -82,7 +118,8 @@
     for (const event of visible) {
       const session = sessionOf(event);
       if (session.key !== previous && session.title) {
-        items.push({ kind: 'header', y, title: session.title, id: `h-${event.id}` });
+        const title = hosts.reduce((t, host) => t.replaceAll(host, hostInfo(host).title), session.title);
+        items.push({ kind: 'header', y, title, id: `h-${event.id}` });
         y += HEADER;
       }
       previous = session.key;
@@ -154,6 +191,16 @@
 
 <main>
   <section class="ladder" bind:this={scroller}>
+    {#if hosts.length > 0}
+      <div class="legend">
+        <span>Кто есть кто:</span>
+        {#each hosts as host}
+          {@const info = hostInfo(host)}
+          <span class="who">{info.icon} {info.title} <Help term={info.term} /></span>
+        {/each}
+        <span class="who">IP-адрес? <Help term="ip_address" /></span>
+      </div>
+    {/if}
     {#if visible.length === 0}
       <p class="empty">Ждём пакеты… Подключите устройство к Wi-Fi лаборатории или запустите агент с <code>--demo</code>.</p>
     {:else}
@@ -166,9 +213,11 @@
           {/each}
         </defs>
         {#each hosts as host}
+          {@const info = hostInfo(host)}
           <g>
-            <text x={columnX(host)} y="26" text-anchor="middle" class="host">{host}</text>
-            <line x1={columnX(host)} y1="38" x2={columnX(host)} y2={layout.height - 8} class="lifeline" />
+            <text x={columnX(host)} y="22" text-anchor="middle" class="host">{info.icon} {info.title}</text>
+            <text x={columnX(host)} y="40" text-anchor="middle" class="host-sub">{info.sub}</text>
+            <line x1={columnX(host)} y1="50" x2={columnX(host)} y2={layout.height - 8} class="lifeline" />
           </g>
         {/each}
         {#each layout.items as item (item.kind === 'header' ? item.id : item.event.id)}
