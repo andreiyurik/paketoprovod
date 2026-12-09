@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
   import { explain } from './explain.js';
 
@@ -11,9 +11,12 @@
   const COLUMN = 170;
   const ROW = 46;
   const TOP = 56;
+  const LAB_ROUTER = '10.77.0.1';
+  const VISIBLE_LIMIT = 40;
 
   let enabled = $state(new Set(PROTOCOLS));
   let selectedId = $state(null);
+  let scroller = $state();
 
   const aliases = $derived.by(() => {
     const map = new Map();
@@ -29,7 +32,7 @@
   const visible = $derived(
     stream.state.events
       .filter((e) => enabled.has(e.proto))
-      .slice(-14)
+      .slice(-VISIBLE_LIMIT)
       .map((e) => ({
         ...e,
         from: aliases.get(e.src) ?? e.src,
@@ -37,12 +40,27 @@
       }))
   );
 
+  function rank(host) {
+    if (host === 'broadcast') return 2;
+    if (host === LAB_ROUTER) return 1;
+    if (host.startsWith('10.77.0.') || host.includes(':')) return 0;
+    return 3;
+  }
+
   const hosts = $derived.by(() => {
     const seen = [];
     for (const e of visible) {
       for (const h of [e.from, e.to]) if (!seen.includes(h)) seen.push(h);
     }
-    return seen;
+    return seen.map((h, i) => [h, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([h]) => h);
+  });
+
+  $effect(() => {
+    visible.length;
+    const el = scroller;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (nearBottom) tick().then(() => el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }));
   });
 
   const selected = $derived(visible.find((e) => e.id === selectedId) ?? visible.at(-1) ?? null);
@@ -80,7 +98,7 @@
 </header>
 
 <main>
-  <section class="ladder">
+  <section class="ladder" bind:this={scroller}>
     {#if visible.length === 0}
       <p class="empty">Ждём пакеты… Подключите устройство к Wi-Fi лаборатории или запустите агент с <code>--demo</code>.</p>
     {:else}
@@ -104,6 +122,7 @@
           {@const x2 = columnX(event.to)}
           <g class="packet" class:active={selected?.id === event.id} role="button" tabindex="0"
              onclick={() => (selectedId = event.id)} onkeydown={(k) => k.key === 'Enter' && (selectedId = event.id)}>
+            <text x="6" y={y + 4} class="clock">{clock(event.ts_ms)}</text>
             <rect x="0" y={y - 22} {width} height={ROW} fill="transparent" />
             <line {x1} {x2} y1={y} y2={y} stroke={COLORS[event.proto]} stroke-width="2.5"
                   marker-end="url(#arrow-{event.proto})" />
