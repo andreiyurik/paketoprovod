@@ -99,7 +99,7 @@ pub fn run_replay(tx: Sender<String>, path: &Path) -> io::Result<()> {
             return Ok(());
         }
         let ts_us = read_u32(&record[0..4]) as u64 * 1_000_000 + read_u32(&record[4..8]) as u64;
-        let captured = read_u32(&record[8..12]) as usize;
+        let captured = (read_u32(&record[8..12]) as usize).min(65535);
         let mut frame = vec![0u8; captured];
         file.read_exact(&mut frame)?;
         if let Some(prev) = previous_us {
