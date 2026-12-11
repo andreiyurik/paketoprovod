@@ -2,6 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
   import { explain } from './explain.js';
+  import { fieldLabel } from './fieldNames.js';
   import { settings, task, toggleLevel, toggleTeacher, toggleProjector } from './settings.svelte.js';
   import { sessionOf, stepOf, STEP_MARKS } from './session.js';
   import Help from './Help.svelte';
@@ -16,10 +17,12 @@
 
   const PROTOCOLS = ['ARP', 'DHCP', 'ICMP', 'DNS', 'TCP', 'HTTP', 'TLS'];
   const color = (proto) => `var(--c-${proto.toLowerCase()})`;
-  const COLUMN = 170;
+  const MAX_COLUMN = 170;
+  const MIN_COLUMN = 44;
+  const CHAR = 6.4;
   const ROW = 46;
   const HEADER = 30;
-  const TOP = 68;
+  const TOP = 14;
   const LAB_ROUTER = '10.77.0.1';
 
   let enabled = $state(new Set(PROTOCOLS));
@@ -28,6 +31,7 @@
   const alreadyKnown = localStorage.getItem('paketoprovod.welcomed') !== null || localStorage.getItem('paketoprovod.progress') !== null;
   let tab = $state(alreadyKnown ? 'packet' : 'missions');
   let welcomeOpen = $state(!alreadyKnown);
+  let scrollerWidth = $state(900);
   let theme = $state(localStorage.getItem('theme') ?? '');
   let focus = $state(null);
 
@@ -136,8 +140,45 @@
   });
 
   const selected = $derived(visible.find((e) => e.id === selectedId) ?? visible.at(-1) ?? null);
-  const width = $derived(Math.max(hosts.length, 2) * COLUMN);
-  const columnX = (host) => hosts.indexOf(host) * COLUMN + COLUMN / 2;
+  const narrow = $derived(scrollerWidth < 520);
+  const gutter = $derived(narrow ? 38 : 60);
+  const count = $derived(Math.max(hosts.length, 2));
+  const column = $derived(
+    Math.max(MIN_COLUMN, Math.min(MAX_COLUMN, Math.floor((scrollerWidth - gutter) / count)))
+  );
+  const width = $derived(gutter + count * column);
+  const columnX = (host) => gutter + hosts.indexOf(host) * column + column / 2;
+
+  const fit = (text, room) => {
+    const max = Math.max(3, Math.floor(room / CHAR));
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  };
+
+  function labelOf(event, step, x1, x2) {
+    const mark = STEP_MARKS[step] ? `${STEP_MARKS[step]} ` : '';
+    const full = `${mark}${event.label}`;
+    const room = Math.min(width - gutter - 8, Math.max(Math.abs(x2 - x1), column * 1.4));
+    const text = fit(full, room);
+    const half = (text.length * CHAR) / 2;
+    const x = Math.min(Math.max((x1 + x2) / 2, gutter + half + 2), width - half - 2);
+    return { full, text, x };
+  }
+
+  const clockText = (ts) => (narrow ? clock(ts).slice(3) : clock(ts));
+
+  function onPacketKey(key, id) {
+    if (key.key === 'Enter' || key.key === ' ') {
+      key.preventDefault();
+      select(id);
+    } else if (key.key === 'ArrowDown' || key.key === 'ArrowUp') {
+      key.preventDefault();
+      const index = visible.findIndex((e) => e.id === id);
+      const next = visible[index + (key.key === 'ArrowDown' ? 1 : -1)];
+      if (!next) return;
+      select(next.id);
+      tick().then(() => scroller?.querySelector(`[data-id="${next.id}"]`)?.focus());
+    }
+  }
 
   $effect(() => {
     layout.items.length;
@@ -209,15 +250,21 @@
 {/if}
 
 <main>
-  <section class="ladder" bind:this={scroller}>
+  <section class="ladder" bind:this={scroller} bind:clientWidth={scrollerWidth}>
     {#if hosts.length > 0}
-      <div class="legend">
-        <span>Кто есть кто:</span>
+      <div class="hosts" style="width:{width}px">
+        <div class="gutter" style="width:{gutter}px">
+          <Help term="ip_address" />
+        </div>
         {#each hosts as host}
           {@const info = hostInfo(host)}
-          <span class="who">{info.icon} {info.title} <Help term={info.term} /></span>
+          <div class="host-cell" style="width:{column}px" title="{info.title} · {info.sub}">
+            <span class="host-icon">{info.icon}</span>
+            <span class="host-title">{info.title}</span>
+            <span class="host-addr">{info.sub}</span>
+            <Help term={info.term} />
+          </div>
         {/each}
-        <span class="who">IP-адрес? <Help term="ip_address" /></span>
       </div>
     {/if}
     {#if visible.length === 0}
@@ -232,24 +279,22 @@
           {/each}
         </defs>
         {#each hosts as host}
-          {@const info = hostInfo(host)}
           <g>
-            <text x={columnX(host)} y="22" text-anchor="middle" class="host">{info.icon} {info.title}</text>
-            <text x={columnX(host)} y="40" text-anchor="middle" class="host-sub">{info.sub}</text>
-            <line x1={columnX(host)} y1="50" x2={columnX(host)} y2={layout.height - 8} class="lifeline" />
+            <line x1={columnX(host)} y1="0" x2={columnX(host)} y2={layout.height - 8} class="lifeline" />
           </g>
         {/each}
         {#each layout.items as item (item.kind === 'header' ? item.id : item.event.id)}
           {#if item.kind === 'header'}
             <g class="session">
               <rect x="0" y={item.y - 4} {width} height={HEADER - 6} rx="4" />
-              <text x="10" y={item.y + 12}>{item.title}</text>
+              <text x="10" y={item.y + 12}>{fit(item.title, width - 20)}<title>{item.title}</title></text>
             </g>
           {:else}
             {@const event = item.event}
             {@const y = item.y + 22}
             {@const x1 = columnX(event.from)}
             {@const x2 = event.dropped ? x1 + (columnX(event.to) - x1) * 0.6 : columnX(event.to)}
+            {@const text = labelOf(event, item.step, x1, x2)}
             <g
               class="packet"
               class:active={selected?.id === event.id}
@@ -257,9 +302,12 @@
               class:focus={isFocused(event)}
               role="button"
               tabindex="0"
+              data-id={event.id}
+              aria-pressed={selected?.id === event.id}
+              aria-label="{event.proto}{event.dropped ? ' потерян' : ''}: {event.label}"
               onclick={() => select(event.id)}
-              onkeydown={(k) => k.key === 'Enter' && select(event.id)}>
-              <text x="6" y={y + 4} class="clock">{clock(event.ts_ms)}</text>
+              onkeydown={(k) => onPacketKey(k, event.id)}>
+              <text x="4" y={y + 4} class="clock">{clockText(event.ts_ms)}</text>
               <rect x="0" y={y - 22} {width} height={ROW} fill="transparent" />
               <line
                 {x1}
@@ -274,12 +322,12 @@
                 <text x={x2 + (x2 >= x1 ? 10 : -10)} y={y + 5} text-anchor="middle" class="cross">✕</text>
               {/if}
               <text
-                x={(x1 + x2) / 2}
+                x={text.x}
                 y={y - 7}
                 text-anchor="middle"
                 class="packet-label"
                 style="fill:{event.dropped ? 'var(--c-drop)' : color(event.proto)}">
-                {STEP_MARKS[item.step] ? `${STEP_MARKS[item.step]} ` : ''}{event.label}
+                {text.text}<title>{text.full}</title>
               </text>
             </g>
           {/if}
@@ -329,7 +377,13 @@
       {/if}
       <dl>
         {#each selected.fields as field}
-          <dt class:hl={focus?.field === field.name && isFocused(selected)}>{field.name} <Help term={field.name} /></dt>
+          <dt class:hl={focus?.field === field.name && isFocused(selected)}>
+            <span class="field-label" class:raw-first={settings.level !== 'simple'}>
+              <span class="field-ru">{fieldLabel(field.name)}</span>
+              {#if fieldLabel(field.name) !== field.name}<code class="field-raw">{field.name}</code>{/if}
+            </span>
+            <Help term={field.name} />
+          </dt>
           <dd class:hl={focus?.field === field.name && isFocused(selected)}>{field.value}</dd>
         {/each}
       </dl>

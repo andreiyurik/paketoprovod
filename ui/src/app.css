@@ -184,11 +184,14 @@ main {
   display: grid;
   grid-template-columns: 1fr 380px;
   height: calc(100vh - 57px);
+  min-height: 0;
 }
 
 .ladder {
   overflow: auto;
-  padding: 12px;
+  padding: 0 0 12px;
+  min-width: 0;
+  min-height: 0;
 }
 
 aside {
@@ -247,7 +250,7 @@ aside h2 {
 
 dl {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: minmax(0, 12rem) minmax(0, 1fr);
   gap: 8px 14px;
   font-size: 13px;
   align-items: center;
@@ -314,12 +317,8 @@ input[type='range'] {
 }
 
 svg {
+  display: block;
   font-size: 12px;
-}
-
-svg .host {
-  fill: var(--text);
-  font-weight: 600;
 }
 
 svg .lifeline {
@@ -359,7 +358,7 @@ svg .cross {
 
 .packet {
   cursor: pointer;
-  animation: fade-in 0.45s ease-out;
+  animation: fade-in 0.3s ease-out;
 }
 
 .packet:focus {
@@ -367,13 +366,22 @@ svg .cross {
 }
 
 .packet:focus-visible rect {
-  stroke: var(--muted);
-  stroke-dasharray: 3 3;
+  stroke: var(--text);
+  stroke-width: 2;
+}
+
+.packet rect {
+  fill: transparent;
+}
+
+.packet.active rect {
+  fill: color-mix(in srgb, var(--text) 10%, transparent);
+  stroke: color-mix(in srgb, var(--text) 45%, transparent);
 }
 
 .packet line {
   stroke-dasharray: 1;
-  animation: draw 0.45s ease-out;
+  animation: draw 0.35s ease-out;
 }
 
 .packet.dropped line {
@@ -409,27 +417,72 @@ svg .cross {
 
 @media (max-width: 860px) {
   header {
-    padding: 10px 12px;
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  header {
+    flex: none;
+  }
+
+  header button {
+    padding: 5px 8px;
+  }
+
+  .chips {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    max-width: 100%;
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
   }
 
   main {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 55fr) minmax(0, 45fr);
+    flex: 1;
     height: auto;
   }
 
   .ladder {
-    max-height: 62vh;
+    max-height: none;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 
   aside {
     border-left: none;
     border-top: 1px solid var(--line);
+    padding: 10px 12px 14px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  dd {
+    margin-bottom: 8px;
+    overflow-wrap: anywhere;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .packet,
   .packet line {
+    animation: none;
+  }
+
+  .packet.focus rect {
     animation: none;
   }
 }
@@ -728,34 +781,90 @@ input[type='text'] {
   display: none !important;
 }
 
-.legend {
+.hosts {
   position: sticky;
-  top: -12px;
+  top: 0;
   z-index: 2;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  margin: -12px -12px 8px;
-  padding: 8px 12px;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
   font-size: 12px;
-  color: var(--muted);
 }
 
-.legend .who {
-  display: inline-flex;
+.gutter {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 6px;
+}
+
+.host-cell {
+  flex: none;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 1px;
+  padding: 5px 2px 4px;
+  min-width: 0;
+  text-align: center;
+}
+
+.host-icon {
+  font-size: 16px;
+  line-height: 1.1;
+}
+
+.host-title,
+.host-addr {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-title {
+  font-weight: 600;
   color: var(--text);
 }
 
-svg .host-sub {
-  fill: var(--muted);
+.host-addr {
+  color: var(--muted);
   font-size: 11px;
   font-family: ui-monospace, monospace;
 }
+
+.field-label {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.field-label.raw-first {
+  flex-direction: column-reverse;
+}
+
+.field-ru {
+  color: var(--text);
+}
+
+.field-raw {
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, monospace;
+}
+
+.field-label.raw-first .field-raw {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.field-label.raw-first .field-ru {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 
 .alert {
   margin: 0.6rem 0;
