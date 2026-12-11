@@ -1,9 +1,11 @@
 #!/bin/sh
 set -eu
 
-LAB_IFACE="br-lab"
+LAB_IFACE="${LAB_IFACE:-br-lab}"
 LAB_IP="10.77.0.1"
-LAB_ROOT="/mnt/lab"
+LAB_ROOT="${LAB_ROOT:-/mnt/lab}"
+PROXY_PORT="${LAB_PROXY_PORT:-10443}"
+PROXY_WAIT_SECONDS="${LAB_PROXY_WAIT_SECONDS:-6}"
 RAW_DIR="$LAB_ROOT/pcap_raw"
 DEC_DIR="$LAB_ROOT/pcap_decrypted"
 CERT_DIR="$LAB_ROOT/certs"
@@ -19,13 +21,56 @@ ensure_runtime_dirs() {
     mkdir -p "$RAW_DIR" "$DEC_DIR" "$CERT_DIR" "$RUN_DIR"
 }
 
+fail() {
+    echo "$1" >&2
+    exit 1
+}
+
 stop_pid_file() {
     pid_file="$1"
     if [ -f "$pid_file" ]; then
-        pid="$(cat "$pid_file")"
-        kill "$pid" 2>/dev/null || true
+        pid="$(cat "$pid_file" 2>/dev/null || true)"
+        case "$pid" in
+            ''|*[!0-9]*) ;;
+            *) kill "$pid" 2>/dev/null || true ;;
+        esac
         rm -f "$pid_file"
     fi
+}
+
+pid_alive() {
+    case "${1:-}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    kill -0 "$1" 2>/dev/null
+}
+
+local_port_listening() {
+    hex_port="$(printf '%04X' "$1")"
+    for table in /proc/net/tcp /proc/net/tcp6; do
+        [ -r "$table" ] || continue
+        if awk -v want=":$hex_port" '$4 == "0A" && substr($2, length($2) - 4) == want { found = 1 } END { exit !found }' "$table"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+remote_port_open() {
+    command -v nc >/dev/null 2>&1 || return 2
+    nc -w 2 "$1" "$2" </dev/null >/dev/null 2>&1
+}
+
+wait_local_proxy() {
+    pid="$1"
+    waited=0
+    while [ "$waited" -lt "$PROXY_WAIT_SECONDS" ]; do
+        pid_alive "$pid" || return 1
+        local_port_listening "$PROXY_PORT" && return 0
+        sleep 1
+        waited=$((waited + 1))
+    done
+    pid_alive "$pid" && local_port_listening "$PROXY_PORT"
 }
 
 start_raw_capture() {
@@ -47,14 +92,80 @@ start_polarproxy_daemon() {
     ensure_runtime_dirs
     stop_pid_file "$POLAR_PID_FILE"
     "$POLAR_BIN" \
-        -p 10443,80,443 \
+        -p "$PROXY_PORT",80,443 \
         -x "$CERT_DIR/polarproxy_root_ca.cer" \
         --certhttp 10080 \
         -w "$DEC_DIR/" \
         --pcapoverip 57012 \
         --terminate >/dev/null 2>&1 &
     echo "$!" > "$POLAR_PID_FILE"
-    echo "PolarProxy started on :10443, CA server on http://${LAB_IP}:10080/polarproxy.cer, PCAP-over-IP on :57012"
+}
+
+start_local_proxy() {
+    [ -x "$POLAR_BIN" ] || fail "PolarProxy not found or not executable: $POLAR_BIN"
+    start_polarproxy_daemon
+    if ! wait_local_proxy "$(cat "$POLAR_PID_FILE")"; then
+        stop_pid_file "$POLAR_PID_FILE"
+        fail "PolarProxy did not start listening on :$PROXY_PORT"
+    fi
+    echo "PolarProxy started on :$PROXY_PORT, CA server on http://${LAB_IP}:10080/polarproxy.cer, PCAP-over-IP on :57012"
+}
+
+check_remote_proxy() {
+    probe=0
+    remote_port_open "$1" "$PROXY_PORT" || probe=$?
+    case "$probe" in
+        0) return 0 ;;
+        2) fail "cannot verify proxy $1:$PROXY_PORT: nc is not installed" ;;
+        *) fail "proxy $1:$PROXY_PORT is not accepting connections" ;;
+    esac
+}
+
+mitm_active() {
+    nft list table inet "$NFT_TABLE" >/dev/null 2>&1
+}
+
+proxy_health() {
+    if ! mitm_active; then
+        echo "none"
+        return 0
+    fi
+    health_proxy="$(remote_proxy_host 2>/dev/null || true)"
+    if [ -n "$health_proxy" ]; then
+        probe=0
+        remote_port_open "$health_proxy" "$PROXY_PORT" || probe=$?
+        if [ "$probe" -eq 0 ]; then echo "ok"; else echo "down"; fi
+    elif local_port_listening "$PROXY_PORT"; then
+        echo "ok"
+    else
+        echo "down"
+    fi
+}
+
+netem_fields() {
+    command -v tc >/dev/null 2>&1 || { echo "netem=none"; return 0; }
+    line="$(tc qdisc show dev "$LAB_IFACE" 2>/dev/null | grep ' netem ' || true)"
+    if [ -z "$line" ]; then
+        echo "netem=none"
+        return 0
+    fi
+    delay="$(printf '%s\n' "$line" | sed -n 's/.* delay \([0-9][0-9]*\)\(\.[0-9]*\)\{0,1\}ms.*/\1/p')"
+    jitter="$(printf '%s\n' "$line" | sed -n 's/.* delay [0-9.]*ms  *\([0-9][0-9]*\)\(\.[0-9]*\)\{0,1\}ms.*/\1/p')"
+    loss="$(printf '%s\n' "$line" | sed -n 's/.* loss \([0-9][0-9]*\)\(\.[0-9]*\)\{0,1\}%.*/\1/p')"
+    if [ -z "$delay" ] && [ -z "$loss" ]; then
+        echo "netem=unparsed"
+        return 0
+    fi
+    echo "netem=active"
+    echo "delay=${delay:-0}"
+    echo "jitter=${jitter:-0}"
+    echo "loss=${loss:-0}"
+}
+
+show_state() {
+    if mitm_active; then echo "mode=mitm"; else echo "mode=passive"; fi
+    echo "proxy=$(proxy_health)"
+    netem_fields
 }
 
 valid_ipv4() {
@@ -86,7 +197,7 @@ allow_remote_proxy_forward() {
     uci set firewall.lab_mitm_proxy.dest='*'
     uci set firewall.lab_mitm_proxy.dest_ip="$proxy"
     uci set firewall.lab_mitm_proxy.proto='tcp'
-    uci set firewall.lab_mitm_proxy.dest_port='10443'
+    uci set firewall.lab_mitm_proxy.dest_port="$PROXY_PORT"
     uci set firewall.lab_mitm_proxy.target='ACCEPT'
     uci commit firewall
     /etc/init.d/firewall reload >/dev/null 2>&1 || echo "firewall reload failed" >&2
@@ -111,11 +222,11 @@ enable_mitm_nftables() {
     exempt=""
     if [ -n "$proxy" ]; then
         exempt="ip saddr != $proxy"
-        action="dnat ip to $proxy:10443"
+        action="dnat ip to $proxy:$PROXY_PORT"
         nft add chain inet "$NFT_TABLE" postrouting '{ type nat hook postrouting priority srcnat; policy accept; }'
-        nft add rule inet "$NFT_TABLE" postrouting ip daddr "$proxy" tcp dport 10443 counter masquerade
+        nft add rule inet "$NFT_TABLE" postrouting ip daddr "$proxy" tcp dport "$PROXY_PORT" counter masquerade
     else
-        action="redirect to :10443"
+        action="redirect to :$PROXY_PORT"
     fi
 
     if [ -n "$target_ip" ]; then
@@ -172,6 +283,7 @@ save_logs() {
 
 show_status() {
     echo "=== MITM proxy ==="
+    echo "health: $(proxy_health)"
     if [ -f "$PROXY_HOST_FILE" ]; then echo "remote: $(cat "$PROXY_HOST_FILE")"; else echo "local"; fi
     uci -q show firewall.lab_mitm_proxy >/dev/null && echo "firewall rule lab_mitm_proxy: open" || echo "firewall rule lab_mitm_proxy: closed"
     echo "=== Processes ==="
@@ -218,7 +330,7 @@ esac
 
 case "$cmd" in
     status)
-        show_status
+        if [ "${1:-}" = "--kv" ]; then show_state; else show_status; fi
         ;;
     passive)
         disable_mitm_nftables
@@ -227,14 +339,24 @@ case "$cmd" in
         ;;
     mitm)
         proxy="$(remote_proxy_host)"
+        if [ -n "$proxy" ]; then
+            if ! (check_remote_proxy "$proxy"); then
+                disable_mitm_nftables
+                exit 1
+            fi
+            stop_pid_file "$POLAR_PID_FILE"
+        else
+            if ! (start_local_proxy); then
+                disable_mitm_nftables
+                exit 1
+            fi
+        fi
         start_raw_capture "${1:-}"
         if [ -n "$proxy" ]; then
-            stop_pid_file "$POLAR_PID_FILE"
             allow_remote_proxy_forward "$proxy"
-            echo "TLS from the lab is redirected to PolarProxy on $proxy:10443"
+            echo "TLS from the lab is redirected to PolarProxy on $proxy:$PROXY_PORT"
         else
             revoke_remote_proxy_forward
-            start_polarproxy_daemon
         fi
         enable_mitm_nftables "${1:-}" "$proxy"
         ;;
