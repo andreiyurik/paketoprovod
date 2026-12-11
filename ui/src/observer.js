@@ -140,10 +140,26 @@ export function summarizeObserver(events, lab = null) {
     }
   }
 
+  const groups = new Map();
+  for (const flow of flows) {
+    const key = `${flow.name ?? (flow.unnamed ? 'unnamed' : 'hidden')}|${flow.dstIp ?? ''}`;
+    const group = groups.get(key);
+    if (!group) {
+      groups.set(key, { ...flow, connections: 1 });
+      continue;
+    }
+    group.connections += 1;
+    group.dataPackets += flow.dataPackets;
+    group.dataBytes += flow.dataBytes;
+    group.mitm = group.mitm || flow.mitm;
+    group.negotiatedVersion = group.negotiatedVersion ?? flow.negotiatedVersion;
+  }
+
   const dns = [...dnsByName.values()];
   return {
     dns,
     sites: flows,
+    siteGroups: [...groups.values()],
     http,
     mitmIssuer,
     labProxyReads: lab?.mode === LAB_DECRYPT_MODE || mitmIssuer !== null,
