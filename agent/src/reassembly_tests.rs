@@ -118,7 +118,7 @@ fn req_reasm_005_certificate_across_three_segments_yields_issuer() {
     let hello = events[0].as_ref().unwrap();
     assert_eq!(hello.label, "ServerHello (TLS 1.2)");
     assert!(field(hello, "cert_issuer").is_none());
-    assert!(events[1].is_none());
+    assert_eq!(field(events[1].as_ref().unwrap(), "continues"), Some("Certificate"));
     let cert = events[2].as_ref().unwrap();
     assert_eq!(field(cert, "cert_issuer"), Some("Split Root CA"));
     assert_eq!(field(cert, "cert_subject"), Some("shop.test"));
@@ -249,6 +249,125 @@ fn req_reasm_011_data_after_completed_message_still_produces_events() {
     assert!(event.label.starts_with("Application Data"));
 }
 
+#[test]
+fn req_reasm_011_server_hello_completed_before_certificate_is_emitted() {
+    let (flight, hello_len) = server_flight("shop.test", "Split Root CA");
+    let frames: Vec<Vec<u8>> = chunks(&flight, &[10, hello_len + 20])
+        .into_iter()
+        .map(|(offset, bytes)| from_server(443, 9001 + offset, 0x18, &bytes))
+        .collect();
+    let events = feed(&mut Parser::default(), &frames);
+    assert_eq!(field(events[0].as_ref().unwrap(), "tls_stage"), Some("hello_fragment"));
+    let hello = events[1].as_ref().unwrap();
+    assert_eq!(hello.label, "ServerHello (TLS 1.2)");
+    assert_eq!(field(hello, "tls_version"), Some("TLS 1.2"));
+    assert!(field(hello, "cert_issuer").is_none());
+    let cert = events[2].as_ref().unwrap();
+    assert_eq!(cert.label, "Certificate: shop.test ← Split Root CA");
+    assert!(!cert.label.starts_with("ServerHello"));
+}
+
+#[test]
+fn req_reasm_012_every_segment_yields_an_event() {
+    let mut parser = Parser::default();
+    let events = feed(&mut parser, &hello_frames("example.org", 1, &[600, 1500]));
+    assert!(events.iter().all(Option::is_some));
+    assert_eq!(field(events[1].as_ref().unwrap(), "continues"), Some("ClientHello"));
+    let (flight, hello_len) = server_flight("shop.test", "Split Root CA");
+    let frames: Vec<Vec<u8>> = chunks(&flight, &[10, hello_len + 20, hello_len + 60])
+        .into_iter()
+        .map(|(offset, bytes)| from_server(443, 9001 + offset, 0x18, &bytes))
+        .collect();
+    assert!(feed(&mut Parser::default(), &frames).iter().all(Option::is_some));
+    let request = b"GET /a HTTP/1.1\r\nHost: example.org\r\n\r\n";
+    let frames: Vec<Vec<u8>> = chunks(request, &[3, 20, 30])
+        .into_iter()
+        .map(|(offset, bytes)| to_server(80, 500 + offset, 0x18, &bytes))
+        .collect();
+    assert!(feed(&mut Parser::default(), &frames).iter().all(Option::is_some));
+}
+
+#[test]
+fn req_reasm_013_retransmission_after_completion_emits_no_second_complete_event() {
+    let frames = hello_frames("example.org", 1, &[1400]);
+    let mut parser = Parser::default();
+    let mut events = feed(&mut parser, &frames);
+    events.push(parser.parse(&to_server(443, 1 + large_hello("example.org").len() as u32, 0x11, &[]), 0));
+    events.extend(feed(&mut parser, &frames));
+    let complete = events.iter().flatten().filter(|e| e.label.starts_with("ClientHello →")).count();
+    assert_eq!(complete, 1);
+}
+
+#[test]
+fn req_reasm_014_syn_carrying_data_is_handled_without_reassembly() {
+    let hello = large_hello("example.org");
+    let mut parser = Parser::default();
+    let syn = parser.parse(&to_server(443, 1000, 0x02, &hello[..1400]), 0).unwrap();
+    assert_eq!(syn.proto, "TCP");
+    let tail = parser.parse(&to_server(443, 1001 + 1400, 0x18, &hello[1400..]), 0);
+    assert!(tail.is_none());
+}
+
+#[test]
+fn req_reasm_015_truncated_single_http_request_keeps_visible_headers() {
+    let request = b"GET / HTTP/1.1\r\nHost: a.test\r\nCookie: x=1\r\n";
+    let event = Parser::default().parse(&to_server(80, 1, 0x18, request), 0).unwrap();
+    assert_eq!(field(&event, "host"), Some("a.test"));
+    assert_eq!(field(&event, "cookie"), Some("x=1"));
+}
+
+#[test]
+fn req_reasm_016_non_ascii_header_byte_does_not_leave_request_incomplete() {
+    let request = b"GET / HTTP/1.1\r\nHost: a.test\r\nX: \xff\r\n\r\n";
+    let event = Parser::default().parse(&to_server(80, 1, 0x18, request), 0).unwrap();
+    assert!(event.label.ends_with("(открытым текстом)"));
+    assert_eq!(field(&event, "host"), Some("a.test"));
+}
+
+#[test]
+fn req_reasm_017_ordered_unmutated_segments_always_yield_events() {
+    let mut rng = XorShift(0x9e3779b97f4a7c15);
+    let (flight, _) = server_flight("a.test", "b.test");
+    let payloads: Vec<Vec<u8>> = vec![
+        large_hello("fuzz.example.org"),
+        b"GET / HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+        b"HTTP/1.1 200 OK\r\nX: y\r\n\r\n".to_vec(),
+        flight,
+    ];
+    let mut parser = Parser::default();
+    for round in 0..600u32 {
+        let payload = &payloads[(rng.next() % payloads.len() as u64) as usize];
+        let mut cuts: Vec<usize> = (0..rng.next() % 5)
+            .map(|_| 1 + (rng.next() % (payload.len() as u64 - 1)) as usize)
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let port = 1024 + round as u16;
+        let base = rng.next() as u32;
+        let mut frames: Vec<Vec<u8>> = vec![tcp_frame(port, base, 0x02, &[])];
+        frames.extend(chunks(payload, &cuts).into_iter().map(|(offset, bytes)| {
+            tcp_frame(port, base.wrapping_add(1).wrapping_add(offset), 0x18, &bytes)
+        }));
+        let first = frames.remove(0);
+        parser.parse(&first, 0);
+        let mut order: Vec<usize> = (0..frames.len()).collect();
+        for i in (1..order.len()).rev() {
+            if rng.next() % 3 == 0 {
+                order.swap(i, (rng.next() % (i as u64 + 1)) as usize);
+            }
+        }
+        for i in order {
+            assert!(parser.parse(&frames[i], 0).is_some(), "round {round} segment {i}");
+        }
+    }
+}
+
+fn tcp_frame(port: u16, seq: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+    let mut segment = tcp(port, 443, seq, 1, flags, &[]);
+    segment.extend_from_slice(payload);
+    ethernet(ROUTER_MAC, CLIENT_MAC, 0x0800, &ipv4(CLIENT_IP, SERVER_IP, 6, &segment))
+}
+
 struct XorShift(u64);
 
 impl XorShift {
@@ -292,7 +411,11 @@ fn req_reasm_fuzz_001_no_panic_on_arbitrary_segment_streams() {
                 2 => 0x04,
                 _ => 0x18,
             };
-            let seq = base.wrapping_add(offset).wrapping_add((rng.next() % 3) as u32);
+            let far_ahead = if rng.next() % 10 == 0 { 1u32 << 31 } else { 0 };
+            let seq = base
+                .wrapping_add(offset)
+                .wrapping_add((rng.next() % 3) as u32)
+                .wrapping_add(far_ahead);
             frames.push(if round % 2 == 0 {
                 to_server(443, seq, flags, &bytes)
             } else {

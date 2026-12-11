@@ -22,6 +22,7 @@ export const FIELD_NAMES = {
   flags: 'Флаги',
   host: 'Сайт',
   hostname: 'Имя устройства',
+  continues: 'Продолжает сообщение',
   id: 'Идентификатор',
   lease_time: 'Срок аренды адреса',
   message: 'Сообщение',
