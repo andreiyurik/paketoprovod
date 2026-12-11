@@ -66,9 +66,37 @@ local_port_listening() {
     return 1
 }
 
+run_bounded() {
+    bound_secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        if timeout "$bound_secs" true >/dev/null 2>&1; then
+            timeout "$bound_secs" "$@"
+            return $?
+        fi
+        if timeout -t "$bound_secs" true >/dev/null 2>&1; then
+            timeout -t "$bound_secs" "$@"
+            return $?
+        fi
+    fi
+    "$@" &
+    bound_pid=$!
+    bound_waited=0
+    while kill -0 "$bound_pid" 2>/dev/null && [ "$bound_waited" -lt "$bound_secs" ]; do
+        sleep 1
+        bound_waited=$((bound_waited + 1))
+    done
+    if kill -0 "$bound_pid" 2>/dev/null; then
+        kill "$bound_pid" 2>/dev/null || true
+        wait "$bound_pid" 2>/dev/null || true
+        return 1
+    fi
+    wait "$bound_pid"
+}
+
 remote_port_open() {
     command -v nc >/dev/null 2>&1 || return 2
-    nc -w 2 "$1" "$2" </dev/null >/dev/null 2>&1
+    run_bounded 3 nc "$1" "$2" </dev/null >/dev/null 2>&1
 }
 
 wait_local_proxy() {
