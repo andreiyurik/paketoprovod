@@ -1,4 +1,4 @@
-const CONTENT_LAYERS = ['HTTP', 'TLS', 'Payload'];
+const LETTER_PROTOS = ['HTTP', 'TLS'];
 const PRINTABLE_VALUES = 95 + 3;
 export const RANDOM_PRINTABLE_PERCENT = Math.round((PRINTABLE_VALUES / 256) * 100);
 
@@ -6,7 +6,7 @@ const RECORD_TYPES = {
   0x14: 'смена шифра',
   0x15: 'сигнал',
   0x16: 'рукопожатие',
-  0x17: 'данные приложения'
+  0x17: 'данные'
 };
 
 const TLS_VERSIONS = {
@@ -33,17 +33,18 @@ function fieldValue(event, name) {
   return event.fields?.find((f) => f.name === name)?.value;
 }
 
-function innermostContentLayer(event) {
-  const layers = Array.isArray(event?.layers) ? event.layers : [];
+function contentLayer(event) {
+  if (!LETTER_PROTOS.includes(event?.proto)) return null;
+  const layers = Array.isArray(event.layers) ? event.layers : [];
   for (let i = layers.length - 1; i >= 0; i--) {
-    if (CONTENT_LAYERS.includes(layers[i]?.name)) return layers[i];
+    if (layers[i]?.name === event.proto) return layers[i];
   }
   return null;
 }
 
-function share(bytes) {
-  const printable = bytes.filter(isPrintable).length;
-  return { printable, percent: bytes.length ? Math.round((printable / bytes.length) * 100) : 0 };
+function byteShare(bytes) {
+  const readable = bytes.filter(isPrintable).length;
+  return { readable, percent: bytes.length ? Math.round((readable / bytes.length) * 100) : 0 };
 }
 
 function recordHeader(bytes) {
@@ -59,54 +60,48 @@ function recordHeader(bytes) {
   };
 }
 
-export function buildLetter(event) {
-  const layer = innermostContentLayer(event);
-  if (!layer || !Number.isInteger(layer.start) || !Number.isInteger(layer.end)) return null;
-  const all = parseHex(event.hex);
-  if (layer.start >= all.length || layer.end <= layer.start) return null;
-  const captured = Math.min(layer.end, all.length) - layer.start;
-  const bytes = all.slice(layer.start, layer.start + captured);
-  const realLength = layer.end - layer.start;
+const NOT_READABLE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f�]/;
 
-  const base = { layer: layer.name, bytes, capturedLength: captured, realLength, truncated: captured < realLength };
+export function sanitizeText(text) {
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f�]/g, '·');
+}
 
-  if (layer.name === 'TLS') {
-    const header = recordHeader(bytes);
-    if (!header) {
-      return { ...base, kind: 'mixed', header: null, handshake: false, body: bytes, ...share(bytes) };
-    }
-    const body = bytes.slice(5);
-    const stage = fieldValue(event, 'tls_stage');
-    const encrypted = header.contentType === 0x17 || (header.contentType === 0x16 && stage === 'data');
-    const handshake = header.contentType === 0x16 && !encrypted;
-    return {
-      ...base,
-      kind: encrypted ? 'cipher' : 'mixed',
-      header,
-      handshake,
-      body,
-      ...share(body)
-    };
+function decodeHttp(bytes) {
+  let end = bytes.length;
+  let back = 0;
+  while (back < 3 && end - back > 0 && (bytes[end - 1 - back] & 0xc0) === 0x80) back++;
+  if (back < 3 && end - back > 0 && bytes[end - 1 - back] >= 0xc0) {
+    const lead = bytes[end - 1 - back];
+    const need = lead >= 0xf0 ? 3 : lead >= 0xe0 ? 2 : 1;
+    if (back < need) end -= back + 1;
   }
-
-  const { printable, percent } = share(bytes);
-  return {
-    ...base,
-    kind: percent >= 90 ? 'text' : 'mixed',
-    header: null,
-    handshake: false,
-    body: bytes,
-    printable,
-    percent
-  };
+  const raw = new TextDecoder('utf-8', { fatal: false }).decode(Uint8Array.from(bytes.slice(0, end)));
+  const text = sanitizeText(raw);
+  const chars = Array.from(raw);
+  const readable = chars.filter((c) => !NOT_READABLE.test(c)).length;
+  return { text, readable, total: chars.length };
 }
 
-export function renderText(bytes) {
-  return bytes.map((b) => (isPrintable(b) ? String.fromCharCode(b) : '·')).join('');
-}
-
-export function textLines(bytes) {
-  return renderText(bytes).split(/\r\n|\r|\n/);
+function passwordRanges(event, text) {
+  const raw = fieldValue(event, 'body');
+  if (typeof raw !== 'string' || !raw) return [];
+  const split = text.indexOf('\r\n\r\n');
+  if (split < 0) return [];
+  const start = split + 4;
+  if (!text.slice(start).startsWith(raw.slice(0, Math.max(1, text.length - start)))) return [];
+  const ranges = [];
+  let offset = start;
+  for (const pair of raw.split('&')) {
+    const eq = pair.indexOf('=');
+    if (eq > 0) {
+      const name = safeDecode(pair.slice(0, eq));
+      const valueStart = offset + eq + 1;
+      const valueEnd = Math.min(offset + pair.length, text.length);
+      if (PASSWORD_FIELD.test(name) && valueEnd > valueStart) ranges.push([valueStart, valueEnd]);
+    }
+    offset += pair.length + 1;
+  }
+  return ranges;
 }
 
 function safeDecode(text) {
@@ -117,14 +112,85 @@ function safeDecode(text) {
   }
 }
 
-export function passwordValues(event) {
-  const raw = fieldValue(event, 'body');
-  if (typeof raw !== 'string') return [];
-  return raw
-    .split('&')
-    .map((pair) => pair.split('='))
-    .filter(([name, value]) => value && PASSWORD_FIELD.test(safeDecode(name)))
-    .map(([, value]) => value);
+export function segments(text, ranges) {
+  const result = [];
+  let pos = 0;
+  const push = (from, to, hot) => {
+    const slice = text.slice(from, to).replace(/\r(?=\n)/g, '');
+    if (slice) result.push({ text: slice, hot });
+  };
+  for (const [from, to] of ranges) {
+    push(pos, from, false);
+    push(from, to, true);
+    pos = to;
+  }
+  push(pos, text.length, false);
+  return result;
+}
+
+export function buildLetter(event) {
+  const layer = contentLayer(event);
+  if (!layer || !Number.isInteger(layer.start) || !Number.isInteger(layer.end)) return null;
+  const all = parseHex(event.hex);
+  if (layer.start >= all.length || layer.end <= layer.start) return null;
+  const capturedLength = Math.min(layer.end, all.length) - layer.start;
+  const bytes = all.slice(layer.start, layer.start + capturedLength);
+  const realLength = layer.end - layer.start;
+  const base = {
+    proto: event.proto,
+    bytes,
+    capturedLength,
+    realLength,
+    truncated: capturedLength < realLength,
+    header: null,
+    handshake: false,
+    moreRecords: false,
+    text: '',
+    highlights: [],
+    encoding: null,
+    binary: false
+  };
+
+  if (event.proto === 'HTTP') {
+    const { text, readable, total } = decodeHttp(bytes);
+    const percent = total ? Math.round((readable / total) * 100) : 0;
+    const encoding = /^content-encoding:[ \t]*([^\r\n]+)/im.exec(text)?.[1]?.trim() ?? null;
+    return {
+      ...base,
+      kind: percent >= 90 ? 'text' : 'mixed',
+      binary: percent < 90,
+      encoding,
+      body: bytes,
+      counted: capturedLength,
+      readable,
+      percent,
+      text,
+      highlights: passwordRanges(event, text)
+    };
+  }
+
+  const header = recordHeader(bytes);
+  if (!header) {
+    const { readable, percent } = byteShare(bytes);
+    return { ...base, kind: 'mixed', body: bytes, counted: bytes.length, readable, percent };
+  }
+  const available = bytes.slice(5);
+  const body = available.slice(0, header.length);
+  const moreRecords = available.length > header.length;
+  const shared = { ...base, header, body, moreRecords };
+  if (header.contentType === 0x14 || header.contentType === 0x15) {
+    return { ...shared, kind: 'signal', counted: 0, readable: 0, percent: null };
+  }
+  const { readable, percent } = byteShare(body);
+  const handshake = header.contentType === 0x16;
+  return {
+    ...shared,
+    kind: handshake ? 'mixed' : 'cipher',
+    handshake,
+    counted: body.length,
+    readable,
+    percent
+  };
 }
 
 export function tileColor(byte) {
