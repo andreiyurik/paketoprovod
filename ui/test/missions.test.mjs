@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { MISSIONS } from '../src/missions.js';
+
+const f = (name, value) => ({ name, value });
+const step = (missionId, index) => MISSIONS.find((m) => m.id === missionId).steps[index];
+const idle = { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 } };
+const lossy = { mode: 'passive', chaos: { delay: 200, jitter: 100, loss: 20 } };
+const mitm = { mode: 'mitm', chaos: { delay: 0, jitter: 0, loss: 0 } };
+const dropped = (ts) => ({ proto: 'TCP', label: 'SYN', ts_ms: ts, dropped: true, fields: [f('flags', 'SYN')] });
+const fresh = (ts) => ({ proto: 'DNS', label: 'example.org A?', ts_ms: ts, fields: [f('qname', 'example.org')] });
+const cert = (issuer, ts) => ({
+  proto: 'TLS',
+  label: `Certificate: bank.test ← ${issuer}`,
+  ts_ms: ts,
+  fields: [f('cert_issuer', issuer)]
+});
+
+test('req_mis_001_stale_drops_do_not_complete_retransmit_step', () => {
+  const events = [dropped(1000), fresh(100000)];
+  assert.equal(step('badlink', 1).done(events, lossy), false);
+});
+
+test('req_mis_002_recent_drops_complete_retransmit_step_under_loss', () => {
+  const events = [fresh(100000), dropped(110000)];
+  assert.equal(step('badlink', 1).done(events, lossy), true);
+});
+
+test('req_mis_003_retransmit_step_needs_loss_enabled', () => {
+  const events = [fresh(100000), dropped(110000)];
+  assert.equal(step('badlink', 1).done(events, idle), false);
+  assert.equal(step('badlink', 1).done(events, null), false);
+});
+
+test('req_mis_004_forged_cert_step_needs_mitm_mode', () => {
+  const events = [cert('Paketoprovod Lab CA', 1000)];
+  assert.equal(step('forgedcert', 2).done(events, idle), false);
+  assert.equal(step('forgedcert', 2).done(events, mitm), true);
+});
+
+test('req_mis_005_forged_cert_step_ignores_older_lab_ca_when_latest_is_trusted', () => {
+  const events = [cert('Paketoprovod Lab CA', 1000), cert('Trusted Root CA', 2000)];
+  assert.equal(step('forgedcert', 2).done(events, mitm), false);
+});
