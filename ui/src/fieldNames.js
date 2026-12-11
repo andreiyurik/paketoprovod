@@ -32,6 +32,7 @@ export const FIELD_NAMES = {
   path: 'Путь на сайте',
   protocol: 'Протокол',
   qname: 'Какой сайт ищут',
+  reassembled: 'Собрано из сегментов TCP',
   qtype: 'Тип вопроса',
   rcode: 'Код ответа',
   requested_ip: 'Какой адрес просят',

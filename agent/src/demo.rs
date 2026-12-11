@@ -1,15 +1,15 @@
-const CLIENT_MAC: [u8; 6] = [0xde, 0xad, 0xbe, 0xef, 0x00, 0x01];
-const ROUTER_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x77, 0x00, 0x01];
+pub(crate) const CLIENT_MAC: [u8; 6] = [0xde, 0xad, 0xbe, 0xef, 0x00, 0x01];
+pub(crate) const ROUTER_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x77, 0x00, 0x01];
 const BROADCAST_MAC: [u8; 6] = [0xff; 6];
 const ROUTER_IP: [u8; 4] = [10, 77, 0, 1];
-const CLIENT_IP: [u8; 4] = [10, 77, 0, 101];
-const SERVER_IP: [u8; 4] = [93, 184, 216, 34];
+pub(crate) const CLIENT_IP: [u8; 4] = [10, 77, 0, 101];
+pub(crate) const SERVER_IP: [u8; 4] = [93, 184, 216, 34];
 const NEIGHBOR_MAC: [u8; 6] = [0xca, 0xfe, 0x00, 0x00, 0x00, 0x02];
 const NEIGHBOR_IP: [u8; 4] = [10, 77, 0, 150];
 const NO_IP: [u8; 4] = [0, 0, 0, 0];
 const BROADCAST_IP: [u8; 4] = [255; 4];
 
-fn ethernet(dst: [u8; 6], src: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn ethernet(dst: [u8; 6], src: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u8> {
     let mut f = Vec::new();
     f.extend_from_slice(&dst);
     f.extend_from_slice(&src);
@@ -18,7 +18,7 @@ fn ethernet(dst: [u8; 6], src: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u
     f
 }
 
-fn ipv4(src: [u8; 4], dst: [u8; 4], proto: u8, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn ipv4(src: [u8; 4], dst: [u8; 4], proto: u8, payload: &[u8]) -> Vec<u8> {
     let total = (20 + payload.len()) as u16;
     let mut p = vec![0x45, 0];
     p.extend_from_slice(&total.to_be_bytes());
@@ -39,7 +39,7 @@ fn udp(sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
     p
 }
 
-fn tcp(sport: u16, dport: u16, seq: u32, ack: u32, flags: u8, options: &[u8]) -> Vec<u8> {
+pub(crate) fn tcp(sport: u16, dport: u16, seq: u32, ack: u32, flags: u8, options: &[u8]) -> Vec<u8> {
     let mut p = Vec::new();
     p.extend_from_slice(&sport.to_be_bytes());
     p.extend_from_slice(&dport.to_be_bytes());
@@ -147,8 +147,26 @@ fn router_to_client_udp(sport: u16, dport: u16, dst_ip: [u8; 4], payload: &[u8])
 
 const DHCP_LEASE_OPTIONS_TTL: [u8; 4] = 3600u32.to_be_bytes();
 
-fn client_hello(sni: &str) -> Vec<u8> {
-    let mut ext = Vec::new();
+pub(crate) fn client_hello(sni: &str) -> Vec<u8> {
+    client_hello_after(sni, &[])
+}
+
+pub(crate) fn post_quantum_key_share() -> Vec<u8> {
+    let share: Vec<u8> = (0..1500usize)
+        .map(|i| (i as u8).wrapping_mul(131).wrapping_add(17).rotate_left((i % 5) as u32))
+        .collect();
+    let mut body = ((share.len() + 4) as u16).to_be_bytes().to_vec();
+    body.extend_from_slice(&0x11ecu16.to_be_bytes());
+    body.extend_from_slice(&(share.len() as u16).to_be_bytes());
+    body.extend_from_slice(&share);
+    let mut ext = 51u16.to_be_bytes().to_vec();
+    ext.extend_from_slice(&(body.len() as u16).to_be_bytes());
+    ext.extend_from_slice(&body);
+    ext
+}
+
+pub(crate) fn client_hello_after(sni: &str, leading_extensions: &[u8]) -> Vec<u8> {
+    let mut ext = leading_extensions.to_vec();
     let name = sni.as_bytes();
     let mut sni_body = Vec::new();
     sni_body.extend_from_slice(&((name.len() + 3) as u16).to_be_bytes());
@@ -192,13 +210,13 @@ fn server_hello() -> Vec<u8> {
     tls_record(0x16, &handshake(2, &body))
 }
 
-fn handshake(kind: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn handshake(kind: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![kind, 0, (body.len() >> 8) as u8, body.len() as u8];
     out.extend_from_slice(body);
     out
 }
 
-fn tls_record(kind: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn tls_record(kind: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![kind, 0x03, 0x03];
     out.extend_from_slice(&(body.len() as u16).to_be_bytes());
     out.extend_from_slice(body);
@@ -368,6 +386,7 @@ pub fn scenario(mitm: bool) -> Vec<(u64, Vec<u8>)> {
         (250, web_tcp(false, 7001 + login_response.len() as u32, 2002 + login_request.len() as u32, 0x11, &[])),
     ];
     frames.extend(bank_session(mitm));
+    frames.extend(split_handshake_session(mitm));
     frames
 }
 
@@ -388,7 +407,7 @@ fn der_name(common_name: &str) -> Vec<u8> {
     der(0x30, &der(0x31, &der(0x30, &ava)))
 }
 
-fn certificate(subject: &str, issuer: &str) -> Vec<u8> {
+pub(crate) fn certificate(subject: &str, issuer: &str) -> Vec<u8> {
     let sig_alg = der(0x30, &[0x06, 0x01, 0x2a, 0x05, 0x00]);
     let mut tbs = der(0xa0, &[0x02, 0x01, 0x02]);
     tbs.extend(der(0x02, &[0x01]));
@@ -409,7 +428,7 @@ fn certificate(subject: &str, issuer: &str) -> Vec<u8> {
     tls_record(0x16, &handshake(11, &body))
 }
 
-fn server_hello_tls12() -> Vec<u8> {
+pub(crate) fn server_hello_tls12() -> Vec<u8> {
     let mut body = vec![0x03, 0x03];
     body.extend_from_slice(&[0x55; 32]);
     body.push(0);
@@ -443,6 +462,43 @@ fn bank_session(mitm: bool) -> Vec<(u64, Vec<u8>)> {
         (150, back(9001 + s, 3001 + h, 0x18, &cert)),
         (2000, out(3001 + h, 9001 + s + c, 0x11, &[])),
         (250, back(9001 + s + c, 3002 + h, 0x11, &[])),
+    ]
+}
+
+fn split_handshake_session(mitm: bool) -> Vec<(u64, Vec<u8>)> {
+    let issuer = if mitm { "Paketoprovod Lab CA" } else { "Trusted Root CA" };
+    let out = |seq, ack, flags, payload: &[u8]| {
+        let mut segment = tcp(51800, 443, seq, ack, flags, &[]);
+        segment.extend_from_slice(payload);
+        ethernet(ROUTER_MAC, CLIENT_MAC, 0x0800, &ipv4(CLIENT_IP, SERVER_IP, 6, &segment))
+    };
+    let back = |seq, ack, flags, payload: &[u8]| {
+        let mut segment = tcp(443, 51800, seq, ack, flags, &[]);
+        segment.extend_from_slice(payload);
+        ethernet(CLIENT_MAC, ROUTER_MAC, 0x0800, &ipv4(SERVER_IP, CLIENT_IP, 6, &segment))
+    };
+    let hello = client_hello_after("news.test", &post_quantum_key_share());
+    let (hello_head, hello_tail) = hello.split_at(1400);
+    let mut flight = server_hello_tls12();
+    let server_hello_len = flight.len();
+    flight.extend(certificate("news.test", issuer));
+    let first_cut = server_hello_len + 20;
+    let second_cut = first_cut + 60;
+    let (first, rest) = flight.split_at(first_cut);
+    let (second, third) = rest.split_at(second_cut - first_cut);
+    let (h, h1) = (hello.len() as u32, hello_head.len() as u32);
+    let (f1, f2, f3) = (first.len() as u32, second.len() as u32, third.len() as u32);
+    vec![
+        (1500, out(4000, 0, 0x02, &[])),
+        (250, back(9500, 4001, 0x12, &[])),
+        (250, out(4001, 9501, 0x10, &[])),
+        (400, out(4001, 9501, 0x18, hello_head)),
+        (30, out(4001 + h1, 9501, 0x18, hello_tail)),
+        (250, back(9501, 4001 + h, 0x18, first)),
+        (30, back(9501 + f1, 4001 + h, 0x18, second)),
+        (30, back(9501 + f1 + f2, 4001 + h, 0x18, third)),
+        (2000, out(4001 + h, 9501 + f1 + f2 + f3, 0x11, &[])),
+        (250, back(9501 + f1 + f2 + f3, 4002 + h, 0x11, &[])),
     ]
 }
 
@@ -534,6 +590,15 @@ mod tests {
                 "TLS Certificate: bank.test ← Trusted Root CA",
                 "TCP FIN+ACK :51700→:443",
                 "TCP FIN+ACK :443→:51700",
+                "TCP SYN :51800→:443",
+                "TCP SYN+ACK :443→:51800",
+                "TCP ACK :51800→:443",
+                "TLS Начало ClientHello: продолжение в следующем сегменте",
+                "TLS ClientHello → news.test",
+                "TLS ServerHello (TLS 1.2)",
+                "TLS Certificate: news.test ← Trusted Root CA",
+                "TCP FIN+ACK :51800→:443",
+                "TCP FIN+ACK :443→:51800",
             ]
         );
     }

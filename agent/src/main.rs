@@ -3,6 +3,9 @@ mod demo;
 mod history;
 mod lab;
 mod parse;
+mod reassembly;
+#[cfg(test)]
+mod reassembly_tests;
 
 use axum::{
     Json, Router,

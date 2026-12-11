@@ -1,3 +1,4 @@
+use crate::reassembly::{Buffered, FlowKey, StreamTable};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -29,12 +30,23 @@ pub struct Event {
     pub layers: Vec<Layer>,
 }
 
-type FlowKey = (Ipv4Addr, u16, Ipv4Addr, u16);
-
 #[derive(Default)]
 pub struct Parser {
     awaiting_final_ack: HashSet<FlowKey>,
+    streams: StreamTable,
 }
+
+#[derive(PartialEq, Debug, Clone, Copy)]
+enum Verdict {
+    NeedMore,
+    Complete,
+    Reject,
+}
+
+const TLS_FRAGMENT_STAGES: [&str; 2] = ["hello_fragment", "cert_fragment"];
+const HTTP_FRAGMENT_SUFFIX: &str = "(заголовки продолжаются)";
+const HTTP_HEADER_END: &[u8] = b"\r\n\r\n";
+const HTTP_START_TOKENS: [&str; 7] = ["GET ", "POST ", "PUT ", "DELETE ", "HEAD ", "OPTIONS ", "HTTP/1."];
 
 fn field(name: &'static str, value: impl ToString) -> Field {
     Field {
@@ -45,6 +57,10 @@ fn field(name: &'static str, value: impl ToString) -> Field {
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*b.get(o)?, *b.get(o + 1)?]))
+}
+
+fn u24_at(b: &[u8], o: usize) -> Option<usize> {
+    Some(((*b.get(o)? as usize) << 16) | ((*b.get(o + 1)? as usize) << 8) | *b.get(o + 2)? as usize)
 }
 
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {
@@ -545,22 +561,41 @@ pub fn is_grease(v: u16) -> bool {
     v >> 8 == v & 0xff && v & 0x0f0f == 0x0a0a
 }
 
-fn certificate_in(mut data: &[u8]) -> Option<Vec<String>> {
+fn handshake_bytes(mut data: &[u8]) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
     while data.len() >= 5 {
-        let len = u16_at(data, 3)? as usize;
-        let record = data.get(5..(5 + len).min(data.len()))?;
-        if data[0] == 0x16 {
-            let mut hs = record;
-            while hs.len() >= 4 {
-                let msg_len = ((hs[1] as usize) << 16) | ((hs[2] as usize) << 8) | hs[3] as usize;
-                let msg = &hs[..(4 + msg_len).min(hs.len())];
-                if hs[0] == 11 {
-                    return Some(common_names(msg));
-                }
-                hs = &hs[msg.len()..];
-            }
+        if data[0] != 0x16 {
+            return (out, true);
         }
-        data = data.get(5 + len..)?;
+        let len = u16_at(data, 3).unwrap_or(0) as usize;
+        let end = (5 + len).min(data.len());
+        out.extend_from_slice(&data[5..end]);
+        if end < 5 + len {
+            return (out, false);
+        }
+        data = &data[end..];
+    }
+    (out, false)
+}
+
+fn leaf_certificate_complete(msg: &[u8]) -> bool {
+    u24_at(msg, 7).is_some_and(|leaf_len| msg.len() >= 10 + leaf_len)
+}
+
+fn certificate_message_complete(hs: &[u8]) -> bool {
+    u24_at(hs, 1).is_some_and(|len| leaf_certificate_complete(&hs[..(4 + len).min(hs.len())]))
+}
+
+fn certificate_in(data: &[u8]) -> Option<Vec<String>> {
+    let (hs, _) = handshake_bytes(data);
+    let mut rest = &hs[..];
+    while rest.len() >= 4 {
+        let msg_len = u24_at(rest, 1)?;
+        let msg = &rest[..(4 + msg_len).min(rest.len())];
+        if rest[0] == 11 {
+            return leaf_certificate_complete(msg).then(|| common_names(msg));
+        }
+        rest = &rest[msg.len()..];
     }
     None
 }
@@ -677,6 +712,18 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
         0x16 => {
             let hs = data.get(5..)?;
             let hs_type = *hs.first()?;
+            let msg_len = u24_at(hs, 1)?;
+            let (fragment_of, stage) = match hs_type {
+                1 if hs.len() < 4 + msg_len => ("ClientHello", TLS_FRAGMENT_STAGES[0]),
+                2 if hs.len() < 4 + msg_len => ("ServerHello", TLS_FRAGMENT_STAGES[0]),
+                11 if !certificate_message_complete(hs) => ("Certificate", TLS_FRAGMENT_STAGES[1]),
+                _ => ("", ""),
+            };
+            if !fragment_of.is_empty() {
+                fields.push(field("tls_stage", stage));
+                let label = format!("Начало {fragment_of}: продолжение в следующем сегменте");
+                return Some(tls_event(label, fields, src, dst, ts_ms));
+            }
             let version = u16_at(hs, 4)?;
             let mut pos = 38;
             let session_len = *hs.get(pos)? as usize;
@@ -759,7 +806,11 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
         _ => return None,
     };
     fields.push(field("tls_stage", kind));
-    Some(Event {
+    Some(tls_event(label, fields, src, dst, ts_ms))
+}
+
+fn tls_event(label: String, fields: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -> Event {
+    Event {
         ts_ms,
         proto: "TLS",
         src: src.to_string(),
@@ -769,7 +820,7 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
         dropped: false,
         hex: String::new(),
         layers: Vec::new(),
-    })
+    }
 }
 
 fn parse_http(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -> Option<Event> {
@@ -777,16 +828,25 @@ fn parse_http(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -
         let cut = data.iter().position(|b| !b.is_ascii())?;
         std::str::from_utf8(&data[..cut]).ok()
     })?;
+    let headers_complete = text.contains("\r\n\r\n");
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text, ""));
     let mut lines = head.lines();
     let first = lines.next()?;
     let header = |name: &str| {
+        if !headers_complete {
+            return None;
+        }
         head.lines()
             .skip(1)
             .find_map(|l| {
                 let (k, v) = l.split_once(':')?;
                 k.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
             })
+    };
+    let note = if headers_complete {
+        "(открытым текстом)"
+    } else {
+        HTTP_FRAGMENT_SUFFIX
     };
     let mut fields = base;
     let label;
@@ -796,7 +856,7 @@ fn parse_http(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -
         if let Some(t) = header("content-type") {
             fields.push(field("content_type", t));
         }
-        label = format!("{status} (открытым текстом)");
+        label = format!("{status} {note}");
     } else {
         let mut parts = first.split(' ');
         let method = parts.next()?;
@@ -815,7 +875,7 @@ fn parse_http(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -
         if !body.is_empty() {
             fields.push(field("body", body));
         }
-        label = format!("{method} {path} (открытым текстом)");
+        label = format!("{method} {path} {note}");
     }
     Some(Event {
         ts_ms,
@@ -828,6 +888,104 @@ fn parse_http(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -
         hex: String::new(),
         layers: Vec::new(),
     })
+}
+
+impl Parser {
+    #[cfg(test)]
+    pub fn tracked_flows(&self) -> usize {
+        self.streams.len()
+    }
+}
+
+fn is_fragment(event: &Event) -> bool {
+    event.label.ends_with(HTTP_FRAGMENT_SUFFIX)
+        || event
+            .fields
+            .iter()
+            .any(|f| f.name == "tls_stage" && TLS_FRAGMENT_STAGES.contains(&f.value.as_str()))
+}
+
+fn server_hello_negotiated_tls13(buf: &[u8]) -> bool {
+    parse_tls(buf, Vec::new(), "", "", 0).is_some_and(|e| {
+        e.fields
+            .iter()
+            .any(|f| f.name == "tls_version" && f.value == tls_version_name(0x0304))
+    })
+}
+
+fn assess_tls(buf: &[u8]) -> Verdict {
+    let Some(record_version) = u16_at(buf, 1) else {
+        return Verdict::NeedMore;
+    };
+    if !(0x0301..=0x0304).contains(&record_version) {
+        return Verdict::Reject;
+    }
+    let (hs, closed_by_other_record) = handshake_bytes(buf);
+    let Some(msg_len) = u24_at(&hs, 1) else {
+        return Verdict::NeedMore;
+    };
+    let complete = |done: bool| if done { Verdict::Complete } else { Verdict::NeedMore };
+    match hs[0] {
+        1 => complete(hs.len() >= 4 + msg_len),
+        11 => complete(certificate_message_complete(&hs)),
+        2 if hs.len() < 4 + msg_len => Verdict::NeedMore,
+        2 if server_hello_negotiated_tls13(buf) => Verdict::Complete,
+        2 => match hs.get(4 + msg_len..).filter(|rest| !rest.is_empty()) {
+            None => complete(closed_by_other_record),
+            Some(rest) if rest[0] == 11 => complete(certificate_message_complete(rest)),
+            Some(_) => Verdict::Complete,
+        },
+        _ => Verdict::Reject,
+    }
+}
+
+fn looks_like_http_start(buf: &[u8]) -> bool {
+    HTTP_START_TOKENS.iter().any(|token| {
+        let token = token.as_bytes();
+        buf.starts_with(token) || token.starts_with(buf)
+    })
+}
+
+fn assess_http(buf: &[u8]) -> Verdict {
+    if !looks_like_http_start(buf) {
+        Verdict::Reject
+    } else if buf.windows(HTTP_HEADER_END.len()).any(|w| w == HTTP_HEADER_END) {
+        Verdict::Complete
+    } else {
+        Verdict::NeedMore
+    }
+}
+
+fn assess(buf: &[u8]) -> Verdict {
+    match buf.first() {
+        None => Verdict::NeedMore,
+        Some(0x16) => assess_tls(buf),
+        Some(_) => assess_http(buf),
+    }
+}
+
+fn server_hello_already_complete(prefix: &[u8]) -> bool {
+    let (hs, _) = handshake_bytes(prefix);
+    hs.first() == Some(&2) && u24_at(&hs, 1).is_some_and(|len| hs.len() >= 4 + len)
+}
+
+fn completed_event(buffered: &Buffered, mut base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -> Option<Event> {
+    let buf = buffered.data;
+    let mut event = if server_hello_already_complete(&buf[..buffered.previous_len]) {
+        let names = certificate_in(buf)?;
+        let issuer = names.first().cloned().unwrap_or_else(|| "—".to_string());
+        let subject = names.get(1).cloned().unwrap_or_else(|| "—".to_string());
+        base.push(field("cert_subject", &subject));
+        base.push(field("cert_issuer", &issuer));
+        base.push(field("tls_stage", "cert"));
+        tls_event(format!("Certificate: {subject} ← {issuer}"), base, src, dst, ts_ms)
+    } else {
+        parse_tls(buf, base.clone(), src, dst, ts_ms).or_else(|| parse_http(buf, base, src, dst, ts_ms))?
+    };
+    if buffered.segments_used > 1 {
+        event.fields.push(field("reassembled", buffered.segments_used));
+    }
+    Some(event)
 }
 
 impl Parser {
@@ -887,6 +1045,34 @@ impl Parser {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn reassemble(
+        &mut self,
+        key: FlowKey,
+        seq: u32,
+        data: &[u8],
+        single: Option<Event>,
+        base: Vec<Field>,
+        (src, dst): (&str, &str),
+        ts_ms: u64,
+    ) -> Option<Event> {
+        let Some(buffered) = self.streams.push(key, seq, data, ts_ms) else {
+            return single;
+        };
+        let verdict = assess(buffered.data);
+        let wants_upgrade = verdict == Verdict::Complete && single.as_ref().is_none_or(is_fragment);
+        let upgraded = if wants_upgrade {
+            completed_event(&buffered, base, src, dst, ts_ms)
+        } else {
+            None
+        };
+        let stop = verdict != Verdict::NeedMore || buffered.full;
+        if stop {
+            self.streams.finish(&key);
+        }
+        upgraded.or(single)
+    }
+
     fn parse_tcp(
         &mut self,
         l4: &[u8],
@@ -909,6 +1095,13 @@ impl Parser {
         let key = (src_ip, sport, dst_ip, dport);
         let reverse = (dst_ip, dport, src_ip, sport);
         let handshake_ack = !syn && !fin && !rst && ack_flag && payload_len == 0 && self.awaiting_final_ack.remove(&key);
+        if syn {
+            self.streams.open(key, seq, ts_ms);
+        }
+        if rst {
+            self.streams.close(&key);
+            self.streams.close(&reverse);
+        }
         if syn && ack_flag {
             if self.awaiting_final_ack.len() > 1024 {
                 self.awaiting_final_ack.clear();
@@ -924,8 +1117,16 @@ impl Parser {
                 field("ack", ack),
             ];
             let (src, dst) = (src_ip.to_string(), dst_ip.to_string());
-            return parse_tls(data, base.clone(), &src, &dst, ts_ms)
-                .or_else(|| parse_http(data, base, &src, &dst, ts_ms));
+            let single = parse_tls(data, base.clone(), &src, &dst, ts_ms)
+                .or_else(|| parse_http(data, base.clone(), &src, &dst, ts_ms));
+            let event = self.reassemble(key, seq, data, single, base, (&src, &dst), ts_ms);
+            if fin {
+                self.streams.close(&key);
+            }
+            return event;
+        }
+        if fin {
+            self.streams.close(&key);
         }
         if !(syn || fin || rst || handshake_ack) {
             return None;

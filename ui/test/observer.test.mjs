@@ -172,3 +172,19 @@ test('req_obs_017_unnamed_flows_stay_separate_per_ip', () => {
   const summary = summarizeObserver([data(5, 1), other]);
   assert.equal(summary.siteGroups.length, 2);
 });
+
+const helloFragment = (ts) => ({
+  proto: 'TLS',
+  label: 'Начало ClientHello: продолжение в следующем сегменте',
+  ts_ms: ts,
+  fields: [f('tls_stage', 'hello_fragment')],
+  layers: flow('10.77.0.101', '51514', '93.184.216.34', '443')
+});
+
+test('req_obs_018_hello_fragment_is_not_a_hello_without_name_and_completed_hello_is_found', () => {
+  const completed = { ...hello('example.org', 2), fields: [...hello('example.org', 2).fields, f('reassembled', '2')] };
+  const summary = summarizeObserver([helloFragment(1), completed, serverHello('TLS 1.3', 3), data(100, 4)]);
+  assert.equal(summary.sites.length, 1);
+  assert.equal(summary.sites[0].name, 'example.org');
+  assert.equal(summary.sites[0].hidden, false);
+});
