@@ -9,6 +9,7 @@
   import Layers from './Layers.svelte';
   import Missions from './Missions.svelte';
   import Welcome from './Welcome.svelte';
+  import Observer from './Observer.svelte';
 
   const stream = createStream();
   onDestroy(stream.close);
@@ -292,7 +293,11 @@
       <button role="tab" aria-selected={tab === 'packet'} class:active={tab === 'packet'} onclick={() => (tab = 'packet')}>Пакет</button>
       <button role="tab" aria-selected={tab === 'missions'} class:active={tab === 'missions'} onclick={() => (tab = 'missions')}>Миссии</button>
       <button role="tab" aria-selected={tab === 'lab'} class:active={tab === 'lab'} onclick={() => (tab = 'lab')}>Лаборатория</button>
+      <button role="tab" aria-selected={tab === 'observer'} class:active={tab === 'observer'} onclick={() => (tab = 'observer')}>Провайдер</button>
     </div>
+    {#if tab === 'observer'}
+      <Observer events={stream.state.events} />
+    {/if}
     <div hidden={tab !== 'missions'}>
       <Missions events={stream.state.events} lab={stream.state.lab} onfocus={(f) => (focus = f)} />
     </div>
