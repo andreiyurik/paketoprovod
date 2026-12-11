@@ -22,3 +22,11 @@ test('req_rank_003_next_mission_follows_list_order', () => {
   const all = Object.fromEntries(ids.map((id) => [id, { step: 1, done: true }]));
   assert.equal(nextMissionId(all, ids), null);
 });
+
+test("req_rank_004_sticky_earned_flag_survives_replay", () => {
+  assert.equal(earnedCount({ a: { step: 0, done: false, earned: true } }, ids), 1);
+});
+
+test("req_rank_005_earned_flag_overrides_skipped_replay", () => {
+  assert.equal(earnedCount({ a: { step: 2, done: true, skipped: true, earned: true } }, ids), 1);
+});

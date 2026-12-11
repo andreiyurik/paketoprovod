@@ -150,14 +150,15 @@
         {/if}
         <span class="reward-badge" aria-hidden="true">{mission.icon}</span>
         <strong>Значок получен: {mission.title}</strong>
-        <p>Теперь вы знаете: {mission.summary}.</p>
+        <p class="know-title">Теперь вы знаете</p>
+        <p>{mission.summary}</p>
         {#if lastWhy}<p class="muted-line">{lastWhy}</p>{/if}
         <p class="muted-line">Ваш ранг: {rank.name}, пройдено {earned} из {MISSIONS.length}.</p>
       </div>
     {:else}
       <div class="feedback ok">
-        <strong>Миссия отмечена пройденной.</strong>
-        <p>Часть шагов была пропущена учителем, поэтому значок не выдаётся. Пройдите миссию ещё раз, чтобы заработать его.</p>
+        <strong>Миссия пройдена с помощью учителя.</strong>
+        <p>Часть шагов учитель пропустил, поэтому значок пока не выдан. Пройдите миссию ещё раз сами, и он ваш.</p>
       </div>
     {/if}
     {#if followingMission}
@@ -297,11 +298,13 @@
     vertical-align: middle;
   }
   .primary {
+    --primary-bg: #1f5fae;
+    --primary-fg: #fff;
     margin-right: 8px;
     margin-bottom: 8px;
-    border-color: var(--c-dhcp);
-    background: var(--c-dhcp);
-    color: #fff;
+    border-color: var(--primary-bg);
+    background: var(--primary-bg);
+    color: var(--primary-fg);
     font-weight: 600;
   }
   .reward {
@@ -316,6 +319,9 @@
   }
   .reward p {
     margin: 6px 0 0;
+  }
+  .know-title {
+    font-weight: 600;
   }
   .muted-line {
     color: var(--muted);

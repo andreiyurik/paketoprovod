@@ -24,8 +24,9 @@
   let enabled = $state(new Set(PROTOCOLS));
   let selectedId = $state(null);
   let scroller = $state();
-  let tab = $state(localStorage.getItem('paketoprovod.welcomed') ? 'packet' : 'missions');
-  let welcomeOpen = $state(!localStorage.getItem('paketoprovod.welcomed'));
+  const alreadyKnown = localStorage.getItem('paketoprovod.welcomed') !== null || localStorage.getItem('paketoprovod.progress') !== null;
+  let tab = $state(alreadyKnown ? 'packet' : 'missions');
+  let welcomeOpen = $state(!alreadyKnown);
   let theme = $state(localStorage.getItem('theme') ?? '');
   let focus = $state(null);
 
