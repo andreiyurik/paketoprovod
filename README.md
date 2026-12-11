@@ -124,6 +124,8 @@ sh host/paketoprovod-host deploy-visualizer root@192.168.8.1
 ```
 Интерфейс будет на `http://192.168.8.1:8077/` (из основной сети: зона `lab` порт 8077 не открывает).
 
+**MITM и PolarProxy.** PolarProxy — glibc-бинарь (82 МБ), на OpenWrt (musl, без gcompat в репозиториях) он не запускается: проверено на OpenWrt 25.12.6 aarch64 (`not found`). Поэтому PolarProxy запускают на компьютере: `PolarProxy -p 10443,80,443 -x polarproxy_root_ca.cer --terminate --pcapoverip 57012`, а на роутере записывают его адрес: `echo 192.168.8.50 > /mnt/lab/proxy_host`. Тогда `lab-ctl mitm` перенаправляет HTTPS из зоны `lab` на `адрес:10443` (DNAT и masquerade) и временно открывает один порт для этого адреса; `lab-ctl passive` и `lab-ctl stop` всё убирают. Без файла `proxy_host` используется локальный PolarProxy (нужна glibc-система).
+
 Пакеты на роутере: `tc-full` и `kmod-netem` (для «хаоса»), `ip-full` не нужен. WebSocket принимает только запросы с тем же Origin, что и адрес страницы.
 
 Проверка без железа: образ OpenWrt x86-64 в QEMU/KVM, клиент в сетевом пространстве имён на `br-lab` (`ip netns` + veth), бинарь собирается как `RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --target x86_64-unknown-linux-gnu`. Так проверены DHCP от dnsmasq, правила fw4 зоны `lab`, живой захват ARP/ICMP/DNS/TCP/HTTP/TLS, ucode-плагин в rpcd и netem (RTT вырос на заданные 100 мс). Wi-Fi проверен через эмулятор радио `mac80211_hwsim` (точка доступа Beryl-Lab из `setup-lab-network.sh`, WPA2, DHCP, трафик виден агенту); сборка aarch64-musl собирается скриптом `agent/build-router.sh` (статический бинарь, линковка `rust-lld`). Не проверены запуск aarch64-бинаря и PolarProxy.
