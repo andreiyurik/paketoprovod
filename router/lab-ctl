@@ -11,6 +11,7 @@ RUN_DIR="$LAB_ROOT/run"
 POLAR_BIN="$LAB_ROOT/bin/PolarProxy"
 TCPDUMP_PID_FILE="$RUN_DIR/tcpdump.pid"
 POLAR_PID_FILE="$RUN_DIR/polarproxy.pid"
+PROXY_HOST_FILE="$LAB_ROOT/proxy_host"
 NFT_TABLE="paketoprovod"
 NFT_TRACE_TABLE="paketoprovod_trace"
 
@@ -56,24 +57,71 @@ start_polarproxy_daemon() {
     echo "PolarProxy started on :10443, CA server on http://${LAB_IP}:10080/polarproxy.cer, PCAP-over-IP on :57012"
 }
 
+valid_ipv4() {
+    printf '%s' "$1" | grep -Eq '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+}
+
+remote_proxy_host() {
+    [ -f "$PROXY_HOST_FILE" ] || return 0
+    proxy="$(tr -d ' \t\r\n' < "$PROXY_HOST_FILE")"
+    if ! valid_ipv4 "$proxy"; then
+        echo "Invalid address in $PROXY_HOST_FILE" >&2
+        return 1
+    fi
+    printf '%s' "$proxy"
+}
+
+allow_remote_proxy_forward() {
+    proxy="$1"
+    uci -q delete firewall.lab_mitm_proxy || true
+    uci set firewall.lab_mitm_proxy=rule
+    uci set firewall.lab_mitm_proxy.name='lab_mitm_proxy'
+    uci set firewall.lab_mitm_proxy.src='lab'
+    uci set firewall.lab_mitm_proxy.dest='*'
+    uci set firewall.lab_mitm_proxy.dest_ip="$proxy"
+    uci set firewall.lab_mitm_proxy.proto='tcp'
+    uci set firewall.lab_mitm_proxy.dest_port='10443'
+    uci set firewall.lab_mitm_proxy.target='ACCEPT'
+    uci commit firewall
+    /etc/init.d/firewall reload >/dev/null 2>&1
+}
+
+revoke_remote_proxy_forward() {
+    if uci -q get firewall.lab_mitm_proxy >/dev/null; then
+        uci delete firewall.lab_mitm_proxy
+        uci commit firewall
+        /etc/init.d/firewall reload >/dev/null 2>&1
+    fi
+}
+
 enable_mitm_nftables() {
     target_ip="${1:-}"
+    proxy="${2:-}"
     nft delete table inet "$NFT_TABLE" 2>/dev/null || true
     nft add table inet "$NFT_TABLE"
     nft add chain inet "$NFT_TABLE" prerouting '{ type nat hook prerouting priority dstnat; policy accept; }'
     nft add chain inet "$NFT_TABLE" forward '{ type filter hook forward priority filter; policy accept; }'
 
+    if [ -n "$proxy" ]; then
+        action="dnat ip to $proxy:10443"
+        nft add chain inet "$NFT_TABLE" postrouting '{ type nat hook postrouting priority srcnat; policy accept; }'
+        nft add rule inet "$NFT_TABLE" postrouting ip daddr "$proxy" tcp dport 10443 counter masquerade
+    else
+        action="redirect to :10443"
+    fi
+
     if [ -n "$target_ip" ]; then
         nft add rule inet "$NFT_TABLE" forward iifname "$LAB_IFACE" ip saddr "$target_ip" udp dport 443 counter reject
-        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" ip saddr "$target_ip" ip daddr != "$LAB_IP" tcp dport 443 counter redirect to :10443
+        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" ip saddr "$target_ip" ip daddr != "$LAB_IP" tcp dport 443 counter $action
     else
         nft add rule inet "$NFT_TABLE" forward iifname "$LAB_IFACE" udp dport 443 counter reject
-        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" ip daddr != "$LAB_IP" tcp dport 443 counter redirect to :10443
+        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" ip daddr != "$LAB_IP" tcp dport 443 counter $action
     fi
 }
 
 disable_mitm_nftables() {
     nft delete table inet "$NFT_TABLE" 2>/dev/null || true
+    revoke_remote_proxy_forward
 }
 
 enable_chaos_netem() {
@@ -157,9 +205,15 @@ case "$cmd" in
         start_raw_capture "${1:-}"
         ;;
     mitm)
+        proxy="$(remote_proxy_host)"
         start_raw_capture "${1:-}"
-        start_polarproxy_daemon
-        enable_mitm_nftables "${1:-}"
+        if [ -n "$proxy" ]; then
+            allow_remote_proxy_forward "$proxy"
+            echo "TLS from the lab is redirected to PolarProxy on $proxy:10443"
+        else
+            start_polarproxy_daemon
+        fi
+        enable_mitm_nftables "${1:-}" "$proxy"
         ;;
     chaos)
         enable_chaos_netem "${1:-120}" "${2:-25}" "${3:-3}"
