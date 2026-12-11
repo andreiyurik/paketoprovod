@@ -419,9 +419,6 @@ svg .cross {
   header {
     padding: 8px 10px;
     gap: 6px;
-  }
-
-  header {
     flex: none;
   }
 
@@ -452,7 +449,7 @@ svg .cross {
 
   .ladder {
     max-height: none;
-    overflow-x: hidden;
+    overflow-x: auto;
     overflow-y: auto;
   }
 
