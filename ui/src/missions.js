@@ -393,6 +393,7 @@ export const MISSIONS = [
         kind: 'observe',
         text: 'Подождите: на диаграмме должны появиться потерянные пакеты (красный пунктир) и повторные отправки.',
         focus: null,
+        recent: true,
         done: (events, lab) => !!lab && lab.chaos.loss >= 5 && retransmitted(events)
       },
       {
@@ -459,6 +460,7 @@ export const MISSIONS = [
         kind: 'observe',
         text: 'Вкладка «Лаборатория»: включите режим «Расшифровка» (только для своего устройства!) и дождитесь нового сертификата.',
         focus: { proto: 'TLS', text: 'Certificate' },
+        recent: true,
         done: (events, lab) => {
           const cert = certificate(events);
           return !!lab && lab.mode === 'mitm' && !!cert && field(cert, 'cert_issuer').includes('Lab CA');

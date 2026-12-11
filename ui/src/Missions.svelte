@@ -2,9 +2,10 @@
   import { MISSIONS } from './missions.js';
   import { settings, task } from './settings.svelte.js';
   import { progress, currentStep, isDone, isEarned, advance, resetMission, resetAll } from './progress.svelte.js';
+  import { evictedOnly } from './pins.js';
   import { rankFor, earnedCount, nextMissionId } from './rank.js';
 
-  let { events, lab, onfocus } = $props();
+  let { events, live, pinned, lab, onfocus, onopen } = $props();
 
   let openId = $state(null);
   let answer = $state('');
@@ -26,6 +27,14 @@
 
   const options = $derived(step?.kind === 'choice' ? step.options(events) : null);
 
+  const matchesFocus = (e) => !!step?.focus && e.proto === step.focus.proto && e.label.includes(step.focus.text);
+  const pinnedFocus = $derived.by(() => {
+    if (!step?.focus) return null;
+    const old = evictedOnly(pinned, live).filter(matchesFocus);
+    if (old.length === 0 || live.some(matchesFocus)) return null;
+    return old.at(-1);
+  });
+
   $effect(() => {
     onfocus(step?.focus ?? null);
     task.title = mission && step ? `${mission.icon} ${mission.title}` : '';
@@ -34,7 +43,7 @@
 
   $effect(() => {
     if (!mission || done || !step || step.kind !== 'observe') return;
-    if (step.done(events, lab)) {
+    if (step.done(step.recent ? live : events, lab)) {
       finishStep(false);
     }
   });
@@ -173,6 +182,12 @@
       </span>
     </p>
     <p class="task">{step.text}</p>
+    {#if pinnedFocus}
+      <p class="pinned-note">
+        Этот пакет уже ушёл с экрана, но ответ сохранён.
+        <button class="link" onclick={() => onopen(pinnedFocus)}>Открыть пакет</button>
+      </p>
+    {/if}
 
     {#if step.kind === 'observe'}
       <p class="waiting">Ждём события…</p>
@@ -228,6 +243,10 @@
 {/if}
 
 <style>
+  .pinned-note {
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
   .rank-box {
     margin-bottom: 10px;
     padding: 10px;

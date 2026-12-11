@@ -1,3 +1,5 @@
+import { createPins } from './pins.js';
+
 const MAX_EVENTS = 600;
 let sequence = 0;
 
@@ -15,11 +17,13 @@ async function call(path, body) {
 export function createStream() {
   const state = $state({
     events: [],
+    pinned: [],
     connected: false,
     paused: false,
     lab: { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 }, simulated: false, control: false },
     error: ''
   });
+  const pins = createPins();
   let socket;
   let timer;
 
@@ -56,6 +60,7 @@ export function createStream() {
       const event = JSON.parse(message.data);
       event.id = ++sequence;
       state.events.push(event);
+      if (pins.add(event)) state.pinned = pins.list();
       if (state.events.length > MAX_EVENTS) state.events.shift();
     };
   }
@@ -64,7 +69,11 @@ export function createStream() {
 
   return {
     state,
-    clear: () => (state.events.length = 0),
+    clear: () => {
+      state.events.length = 0;
+      pins.clear();
+      state.pinned = [];
+    },
     setChaos: (chaos) => apply('/api/chaos', chaos),
     setMode: (mode, confirm = false) => apply('/api/mode', { mode, confirm }),
     close: () => {
