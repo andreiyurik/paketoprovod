@@ -12,8 +12,10 @@ export function rankFor(earnedTotal) {
   return result;
 }
 
+export const isEarnedEntry = (entry) => entry?.earned === true || (entry?.done === true && entry?.skipped !== true);
+
 export function earnedCount(progress, missionIds) {
-  return missionIds.filter((id) => progress[id]?.done === true && progress[id]?.skipped !== true).length;
+  return missionIds.filter((id) => isEarnedEntry(progress[id])).length;
 }
 
 export function nextMissionId(progress, missionIds) {

@@ -15,11 +15,20 @@
   onMount(() => {
     const previouslyFocused = document.activeElement;
     dialog.querySelector('button').focus();
-    return () => previouslyFocused?.focus?.();
+    window.addEventListener('keydown', onkeydown);
+    return () => {
+      window.removeEventListener('keydown', onkeydown);
+      previouslyFocused?.focus?.();
+    };
   });
 
   function finish() {
-    localStorage.setItem('paketoprovod.welcomed', '1');
+    try {
+      localStorage.setItem('paketoprovod.welcomed', '1');
+    } catch {
+      onclose();
+      return;
+    }
     onclose();
   }
 
@@ -38,7 +47,11 @@
     const focusable = [...dialog.querySelectorAll('button')];
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
+    const outside = !dialog.contains(document.activeElement) || document.activeElement === dialog;
+    if (outside) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    } else if (event.shiftKey && document.activeElement === first) {
       event.preventDefault();
       last.focus();
     } else if (!event.shiftKey && document.activeElement === last) {
@@ -49,7 +62,7 @@
 </script>
 
 <div class="backdrop" role="presentation">
-  <div class="welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title" tabindex="-1" bind:this={dialog} {onkeydown}>
+  <div class="welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title" tabindex="-1" bind:this={dialog}>
     <h2 id="welcome-title">Добро пожаловать в Пакетопровод</h2>
     <ol>
       {#each steps as s}
@@ -80,6 +93,8 @@
     animation: fade 0.2s ease-out;
   }
   .welcome {
+    --primary-bg: #1f5fae;
+    --primary-fg: #fff;
     width: min(480px, 100%);
     max-height: 100%;
     overflow-y: auto;
@@ -134,9 +149,9 @@
     align-items: center;
   }
   .primary {
-    background: var(--c-dhcp);
-    border-color: var(--c-dhcp);
-    color: #fff;
+    background: var(--primary-bg);
+    border-color: var(--primary-bg);
+    color: var(--primary-fg);
     font-weight: 600;
   }
   @keyframes fade {

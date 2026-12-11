@@ -10,7 +10,11 @@ export const settings = $state({
 
 export function setLevel(level) {
   settings.level = level === 'detailed' ? 'detailed' : 'simple';
-  localStorage.setItem(LEVEL_KEY, settings.level);
+  try {
+    localStorage.setItem(LEVEL_KEY, settings.level);
+  } catch {
+    return;
+  }
 }
 
 export function toggleLevel() {
