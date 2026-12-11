@@ -70,7 +70,7 @@
 
     {#if letter.header}
       <p class="record">
-        Начало записи читается: {recordName}, {letter.header.version}, длина {letter.header.length} Б.
+        Начало записи читается: {recordName}, длина {letter.header.length} Б{settings.level === 'detailed' ? `, в заголовке записи стоит ${letter.header.version} (TLS 1.3 тоже пишет сюда 1.2 для совместимости)` : ''}.
       </p>
     {/if}
 
