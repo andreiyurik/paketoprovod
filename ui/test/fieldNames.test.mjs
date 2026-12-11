@@ -8,8 +8,10 @@ const agentFile = (name) =>
   readFileSync(fileURLToPath(new URL(`../../agent/src/${name}`, import.meta.url)), 'utf8');
 
 const emitted = new Set();
-for (const file of ['parse.rs', 'demo.rs']) {
-  for (const match of agentFile(file).matchAll(/\bfield\(\s*"([a-z_0-9]+)"/g)) emitted.add(match[1]);
+for (const file of ['parse.rs', 'demo.rs', 'capture.rs']) {
+  const source = agentFile(file);
+  for (const match of source.matchAll(/\bfield\(\s*"([a-z_0-9]+)"/g)) emitted.add(match[1]);
+  for (const match of source.matchAll(/Field\s*\{\s*name:\s*"([a-z_0-9]+)"/g)) emitted.add(match[1]);
 }
 
 test('req_fld_001_every_emitted_field_has_a_label', () => {

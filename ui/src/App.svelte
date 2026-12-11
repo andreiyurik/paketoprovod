@@ -19,7 +19,7 @@
   const color = (proto) => `var(--c-${proto.toLowerCase()})`;
   const MAX_COLUMN = 170;
   const MIN_COLUMN = 44;
-  const CHAR = 6.4;
+  const CHAR = 7.4;
   const ROW = 46;
   const HEADER = 30;
   const TOP = 14;
@@ -150,18 +150,21 @@
   const columnX = (host) => gutter + hosts.indexOf(host) * column + column / 2;
 
   const fit = (text, room) => {
-    const max = Math.max(3, Math.floor(room / CHAR));
-    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+    const chars = Array.from(text);
+    const max = Math.max(5, Math.floor(room / CHAR));
+    if (chars.length <= max) return text;
+    const keep = max - 1;
+    const head = Math.floor(keep * 0.45);
+    return `${chars.slice(0, head).join('')}…${chars.slice(chars.length - (keep - head)).join('')}`;
   };
 
   function labelOf(event, step, x1, x2) {
     const mark = STEP_MARKS[step] ? `${STEP_MARKS[step]} ` : '';
-    const full = `${mark}${event.label}`;
-    const room = Math.min(width - gutter - 8, Math.max(Math.abs(x2 - x1), column * 1.4));
-    const text = fit(full, room);
-    const half = (text.length * CHAR) / 2;
-    const x = Math.min(Math.max((x1 + x2) / 2, gutter + half + 2), width - half - 2);
-    return { full, text, x };
+    const room = width - gutter - 12;
+    const text = `${mark}${fit(event.label, room - Array.from(mark).length * CHAR)}`;
+    const half = (Array.from(text).length * CHAR) / 2;
+    const x = Math.min(Math.max((x1 + x2) / 2, gutter + half + 4), width - half - 4);
+    return { full: `${mark}${event.label}`, text, x };
   }
 
   const clockText = (ts) => (narrow ? clock(ts).slice(3) : clock(ts));
@@ -175,7 +178,7 @@
       const index = visible.findIndex((e) => e.id === id);
       const next = visible[index + (key.key === 'ArrowDown' ? 1 : -1)];
       if (!next) return;
-      select(next.id);
+      selectedId = next.id;
       tick().then(() => scroller?.querySelector(`[data-id="${next.id}"]`)?.focus());
     }
   }
