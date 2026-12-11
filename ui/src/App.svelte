@@ -8,6 +8,7 @@
   import Controls from './Controls.svelte';
   import Layers from './Layers.svelte';
   import Missions from './Missions.svelte';
+  import Welcome from './Welcome.svelte';
 
   const stream = createStream();
   onDestroy(stream.close);
@@ -23,7 +24,8 @@
   let enabled = $state(new Set(PROTOCOLS));
   let selectedId = $state(null);
   let scroller = $state();
-  let tab = $state('packet');
+  let tab = $state(localStorage.getItem('paketoprovod.welcomed') ? 'packet' : 'missions');
+  let welcomeOpen = $state(!localStorage.getItem('paketoprovod.welcomed'));
   let theme = $state(localStorage.getItem('theme') ?? '');
   let focus = $state(null);
 
@@ -176,6 +178,7 @@
     {stream.state.connected ? 'на связи' : 'нет связи'}
   </span>
   <Help term="ladder" />
+  <button onclick={() => (welcomeOpen = true)}>Как это работает</button>
   <div class="spacer"></div>
   <div class="chips">
     {#each PROTOCOLS as proto}
@@ -198,6 +201,10 @@
   <button onclick={stream.clear}>Очистить</button>
   <button onclick={cycleTheme} title="Тема оформления">{themeLabel}</button>
 </header>
+
+{#if welcomeOpen}
+  <Welcome onclose={() => (welcomeOpen = false)} onmissions={() => (tab = 'missions')} />
+{/if}
 
 <main>
   <section class="ladder" bind:this={scroller}>

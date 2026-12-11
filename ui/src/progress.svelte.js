@@ -17,9 +17,12 @@ export const progress = $state(load());
 export const currentStep = (id) => progress[id]?.step ?? 0;
 export const isDone = (id) => progress[id]?.done === true;
 
-export function advance(id, total) {
+export const isEarned = (id) => progress[id]?.done === true && progress[id]?.skipped !== true;
+
+export function advance(id, total, skipped = false) {
   const step = currentStep(id) + 1;
-  progress[id] = { step, done: step >= total };
+  const wasSkipped = progress[id]?.skipped === true || skipped;
+  progress[id] = wasSkipped ? { step, done: step >= total, skipped: true } : { step, done: step >= total };
   save();
 }
 

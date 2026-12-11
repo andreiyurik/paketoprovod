@@ -1,7 +1,8 @@
 <script>
   import { MISSIONS } from './missions.js';
   import { settings, task } from './settings.svelte.js';
-  import { progress, currentStep, isDone, advance, resetMission, resetAll } from './progress.svelte.js';
+  import { progress, currentStep, isDone, isEarned, advance, resetMission, resetAll } from './progress.svelte.js';
+  import { rankFor, earnedCount, nextMissionId } from './rank.js';
 
   let { events, lab, onfocus } = $props();
 
@@ -9,6 +10,14 @@
   let answer = $state('');
   let feedback = $state(null);
   let hintsShown = $state(0);
+  let celebrate = $state(false);
+
+  const missionIds = MISSIONS.map((m) => m.id);
+  const earned = $derived(earnedCount(progress, missionIds));
+  const rank = $derived(rankFor(earned));
+  const recommendedId = $derived(nextMissionId(progress, missionIds));
+  const followingMission = $derived(mission ? MISSIONS.slice(MISSIONS.indexOf(mission) + 1).find((m) => !isDone(m.id)) ?? MISSIONS.find((m) => m.id !== mission.id && !isDone(m.id)) ?? null : null);
+  const lastWhy = $derived(mission ? mission.steps.at(-1)?.why ?? null : null);
 
   const mission = $derived(MISSIONS.find((m) => m.id === openId) ?? null);
   const stepIndex = $derived(mission ? currentStep(mission.id) : 0);
@@ -26,8 +35,7 @@
   $effect(() => {
     if (!mission || done || !step || step.kind !== 'observe') return;
     if (step.done(events, lab)) {
-      advance(mission.id, mission.steps.length);
-      resetStepUi();
+      finishStep(false);
     }
   });
 
@@ -37,8 +45,15 @@
     hintsShown = 0;
   }
 
+  function finishStep(skipped) {
+    advance(mission.id, mission.steps.length, skipped);
+    celebrate = isEarned(mission.id) && isDone(mission.id);
+    resetStepUi();
+  }
+
   function open(id) {
     openId = id;
+    celebrate = false;
     resetStepUi();
   }
 
@@ -61,12 +76,16 @@
   }
 
   function next() {
-    advance(mission.id, mission.steps.length);
-    resetStepUi();
+    finishStep(false);
+  }
+
+  function skip() {
+    finishStep(true);
   }
 
   function restart() {
     resetMission(mission.id);
+    celebrate = false;
     resetStepUi();
   }
 
@@ -79,14 +98,33 @@
 </script>
 
 {#if !mission}
+  <div class="rank-box">
+    <div class="rank-line">
+      <span class="rank-name">{rank.name}</span>
+      <span class="rank-count">{earned} из {MISSIONS.length}</span>
+    </div>
+    <div class="bar" role="progressbar" aria-label="Пройдено миссий" aria-valuemin="0" aria-valuemax={MISSIONS.length} aria-valuenow={earned}>
+      <i style="width:{(earned / MISSIONS.length) * 100}%"></i>
+    </div>
+  </div>
   <p class="lead">Выберите миссию. Задания проверяются по настоящему трафику вашего устройства, поэтому ответы не выучить, их надо найти.</p>
   <div class="mission-list">
     {#each MISSIONS as m}
-      <button class="mission-card" onclick={() => open(m.id)}>
-        <span class="mission-icon">{m.icon}</span>
+      <button class="mission-card" class:recommended={m.id === recommendedId} onclick={() => open(m.id)}>
+        <span class="mission-icon" class:locked={!isDone(m.id)}>{m.icon}</span>
         <span class="mission-body">
-          <strong>{m.title}{isDone(m.id) ? ' ✓' : ''}</strong>
+          <strong>
+            {m.title}
+            {#if isEarned(m.id)}<span class="badge earned">Значок получен</span>
+            {:else if isDone(m.id)}<span class="badge">Пройдена</span>
+            {:else if m.id === recommendedId}<span class="badge next">Следующая</span>{/if}
+          </strong>
           <small>{m.summary}</small>
+          <small class="state">
+            {#if isDone(m.id)}Все шаги позади
+            {:else if currentStep(m.id) > 0}Шаг {currentStep(m.id) + 1} из {m.steps.length}
+            {:else}Не начата · {m.steps.length} шагов{/if}
+          </small>
           <span class="dots">
             {#each dots(m) as d}<i class={d}></i>{/each}
           </span>
@@ -103,13 +141,36 @@
   <p class="story">{mission.story[settings.level]}</p>
 
   {#if done}
-    <div class="feedback ok">
-      <strong>Миссия пройдена!</strong>
-      <p>Вы разобрались сами, глядя на настоящие пакеты.</p>
-    </div>
+    {#if isEarned(mission.id)}
+      <div class="reward" class:celebrate>
+        {#if celebrate}
+          <span class="confetti" aria-hidden="true">
+            {#each Array(12) as _, i}<i style="--i:{i}"></i>{/each}
+          </span>
+        {/if}
+        <span class="reward-badge" aria-hidden="true">{mission.icon}</span>
+        <strong>Значок получен: {mission.title}</strong>
+        <p>Теперь вы знаете: {mission.summary}.</p>
+        {#if lastWhy}<p class="muted-line">{lastWhy}</p>{/if}
+        <p class="muted-line">Ваш ранг: {rank.name}, пройдено {earned} из {MISSIONS.length}.</p>
+      </div>
+    {:else}
+      <div class="feedback ok">
+        <strong>Миссия отмечена пройденной.</strong>
+        <p>Часть шагов была пропущена учителем, поэтому значок не выдаётся. Пройдите миссию ещё раз, чтобы заработать его.</p>
+      </div>
+    {/if}
+    {#if followingMission}
+      <button class="primary" onclick={() => open(followingMission.id)}>Следующая миссия: {followingMission.icon} {followingMission.title}</button>
+    {/if}
     <button onclick={restart}>Пройти ещё раз</button>
   {:else if step}
-    <p class="progress-line">Шаг {stepIndex + 1} из {mission.steps.length}</p>
+    <p class="progress-line">
+      Шаг {stepIndex + 1} из {mission.steps.length}
+      <span class="dots" aria-hidden="true">
+        {#each dots(mission) as d}<i class={d}></i>{/each}
+      </span>
+    </p>
     <p class="task">{step.text}</p>
 
     {#if step.kind === 'observe'}
@@ -138,7 +199,7 @@
         <div class="teacher-key">
           <strong>Для учителя:</strong>
           {(Array.isArray(answerKey) ? answerKey.join(' / ') : answerKey) || 'ответ появится, когда в сети будут нужные пакеты'}
-          <button class="link" onclick={next}>Пропустить шаг</button>
+          <button class="link" onclick={skip}>Пропустить шаг</button>
         </div>
       {/if}
 
@@ -164,3 +225,144 @@
     {/if}
   {/if}
 {/if}
+
+<style>
+  .rank-box {
+    margin-bottom: 10px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--panel);
+  }
+  .rank-line {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .rank-name {
+    font-weight: 700;
+  }
+  .rank-count {
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+  .bar {
+    height: 8px;
+    border-radius: 4px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .bar i {
+    display: block;
+    height: 100%;
+    background: var(--c-dns);
+    transition: width 0.5s ease;
+  }
+  .mission-card.recommended {
+    border-color: var(--c-dhcp);
+    box-shadow: 0 0 0 2px var(--c-dhcp);
+  }
+  .mission-icon.locked {
+    filter: grayscale(1);
+    opacity: 0.6;
+  }
+  .badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+    vertical-align: middle;
+  }
+  .badge.earned {
+    border-color: var(--c-dns);
+    color: var(--c-dns);
+  }
+  .badge.next {
+    border-color: var(--c-dhcp);
+    color: var(--c-dhcp);
+  }
+  .state {
+    display: block;
+    margin-top: 2px;
+  }
+  .progress-line .dots {
+    display: inline-flex;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .primary {
+    margin-right: 8px;
+    margin-bottom: 8px;
+    border-color: var(--c-dhcp);
+    background: var(--c-dhcp);
+    color: #fff;
+    font-weight: 600;
+  }
+  .reward {
+    position: relative;
+    margin: 12px 0;
+    padding: 16px 12px;
+    border: 2px solid var(--c-dns);
+    border-radius: 12px;
+    background: var(--panel);
+    text-align: center;
+    overflow: hidden;
+  }
+  .reward p {
+    margin: 6px 0 0;
+  }
+  .muted-line {
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+  .reward-badge {
+    display: block;
+    font-size: 3rem;
+    line-height: 1.2;
+  }
+  .reward.celebrate .reward-badge {
+    animation: pop 0.6s cubic-bezier(0.2, 1.6, 0.4, 1);
+  }
+  .confetti {
+    position: absolute;
+    top: 40px;
+    left: 50%;
+    pointer-events: none;
+  }
+  .confetti i {
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    background: hsl(calc(var(--i) * 30) 80% 55%);
+    animation: burst 1.1s ease-out forwards;
+    transform: rotate(calc(var(--i) * 30deg)) translateY(0);
+  }
+  @keyframes pop {
+    from { transform: scale(0.2) rotate(-20deg); opacity: 0; }
+  }
+  @keyframes burst {
+    to {
+      transform: rotate(calc(var(--i) * 30deg)) translateY(-90px);
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .reward.celebrate .reward-badge,
+    .confetti i {
+      animation: none;
+    }
+    .confetti {
+      display: none;
+    }
+    .bar i {
+      transition: none;
+    }
+  }
+</style>
