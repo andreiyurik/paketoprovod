@@ -8,6 +8,7 @@
   import Help from './Help.svelte';
   import Controls from './Controls.svelte';
   import Layers from './Layers.svelte';
+  import Letter from './Letter.svelte';
   import Missions from './Missions.svelte';
   import Welcome from './Welcome.svelte';
   import Observer from './Observer.svelte';
@@ -424,6 +425,7 @@
         {/each}
       </dl>
       {#if selected.layers?.length}
+        <Letter event={selected} />
         <Layers event={selected} />
       {/if}
     {:else if tab === 'packet'}
