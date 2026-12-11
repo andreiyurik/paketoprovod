@@ -1,5 +1,5 @@
 <script>
-  import { MISSIONS } from './missions.js';
+  import { MISSIONS, eventsForStep } from './missions.js';
   import { settings, task } from './settings.svelte.js';
   import { progress, currentStep, isDone, isEarned, advance, resetMission, resetAll } from './progress.svelte.js';
   import { evictedOnly } from './pins.js';
@@ -29,7 +29,7 @@
 
   const matchesFocus = (e) => !!step?.focus && e.proto === step.focus.proto && e.label.includes(step.focus.text);
   const pinnedFocus = $derived.by(() => {
-    if (!step?.focus) return null;
+    if (!step?.focus || step.recent) return null;
     const old = evictedOnly(pinned, live).filter(matchesFocus);
     if (old.length === 0 || live.some(matchesFocus)) return null;
     return old.at(-1);
@@ -43,7 +43,7 @@
 
   $effect(() => {
     if (!mission || done || !step || step.kind !== 'observe') return;
-    if (step.done(step.recent ? live : events, lab)) {
+    if (step.done(eventsForStep(step, live, events), lab)) {
       finishStep(false);
     }
   });

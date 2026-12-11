@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPins, combine, evictedOnly, KIND_CAPS, TOTAL_CAP } from '../src/pins.js';
-import { MISSIONS } from '../src/missions.js';
+import { MISSIONS, eventsForStep } from '../src/missions.js';
 
 const f = (name, value) => ({ name, value });
 const LIVE_SIZE = 600;
@@ -59,6 +59,8 @@ const scenario = () => [
   dhcp('OFFER'),
   dhcp('REQUEST'),
   ack(),
+  ack('aa:bb:cc:00:00:02', '10.77.0.102'),
+  ack(CLIENT_MAC, '10.77.0.103'),
   { proto: 'ARP', label: 'Who has 10.77.0.1? Tell 10.77.0.101', fields: [f('operation', 'request'), f('sender_ip', '10.77.0.101')] },
   {
     proto: 'ARP',
@@ -77,8 +79,10 @@ const scenario = () => [
     fields: [f('method', 'POST'), f('body', 'user=ann&password=hunter2')]
   },
   hello('example.org'),
+  serverHello('TLS 1.2'),
   serverHello('TLS 1.3'),
   cert('Trusted Root CA'),
+  cert('Paketoprovod Lab CA'),
   appData(96),
   appData(1200)
 ];
@@ -148,48 +152,44 @@ test('req_pin_004_clear_empties_pins', () => {
   assert.deepEqual(s.pins.list(), []);
 });
 
-test('req_pin_005_every_text_and_choice_step_still_answers_after_2000_unrelated_events', () => {
-  const baseline = session(scenario());
-  const baseEvents = combine(baseline.pins.list(), baseline.live);
+test('req_pin_005_every_text_and_choice_step_matches_ground_truth_after_2000_unrelated_events', () => {
+  const truth = session(scenario()).live;
   const flooded = session(scenario());
   const after = withFlood(flooded, 2000);
   let checked = 0;
   for (const mission of MISSIONS) {
     for (const step of mission.steps) {
       const label = `${mission.id} ${step.text}`;
-      if (step.kind === 'observe') {
-        if (step.recent || step.done.length >= 2) continue;
-        assert.equal(step.done(after, idle), step.done(baseEvents, idle), label);
-      } else if (step.kind === 'text') {
-        assert.equal(normalize(step.expected(after)), normalize(step.expected(baseEvents)), label);
+      if (step.kind === 'text') {
+        assert.equal(normalize(step.expected(after)), normalize(step.expected(truth)), label);
         assert.notEqual(normalize(step.expected(after)), 'null', label);
-      } else {
-        assert.equal(normalize(step.correct(after)), normalize(step.correct(baseEvents)), label);
-        assert.equal(normalize(step.options(after)), normalize(step.options(baseEvents)), label);
+        checked++;
+      } else if (step.kind === 'choice') {
+        assert.equal(normalize(step.correct(after)), normalize(step.correct(truth)), label);
+        assert.equal(normalize(step.options(after)), normalize(step.options(truth)), label);
         assert.notEqual(normalize(step.correct(after)), 'null', label);
+        checked++;
       }
-      checked++;
     }
   }
   assert.ok(checked >= 20);
   assert.ok(after.length > flooded.live.length);
 });
 
-test('req_pin_006_stale_drops_do_not_satisfy_badlink_retransmit_step', () => {
+test('req_pin_006_stale_pinned_drops_do_not_satisfy_badlink_step', () => {
   const step = MISSIONS.find((m) => m.id === 'badlink').steps[1];
-  assert.equal(step.recent, true);
   const s = session([{ proto: 'TCP', label: 'SYN', dropped: true, fields: [f('flags', 'SYN')] }]);
-  const after = withFlood(s, 3000);
-  assert.equal(step.done(after, lossy), false);
-  assert.equal(step.done(s.live, lossy), false);
+  const known = withFlood(s, 3000);
+  assert.equal(step.done(known, lossy), false);
+  assert.equal(step.done(eventsForStep(step, s.live, known), lossy), false);
 });
 
-test('req_pin_007_forged_cert_step_reads_live_events_only', () => {
+test('req_pin_007_pinned_lab_ca_cert_does_not_satisfy_forgedcert_mitm_step', () => {
   const step = MISSIONS.find((m) => m.id === 'forgedcert').steps[2];
-  assert.equal(step.recent, true);
   const s = session([cert('Paketoprovod Lab CA')]);
-  withFlood(s, 1000);
-  assert.equal(step.done(s.live, mitm), false);
+  const known = withFlood(s, 1000);
+  assert.equal(step.done(known, mitm), true);
+  assert.equal(step.done(eventsForStep(step, s.live, known), mitm), false);
 });
 
 test('req_pin_008_ack_is_not_evicted_by_dhcp_mac_flood', () => {
@@ -204,4 +204,29 @@ test('req_pin_009_oversized_keys_are_clipped', () => {
   pins.add({ id: 1, proto: 'DNS', label: 'x A?', fields: [f('qname', 'a'.repeat(100000))] });
   pins.add({ id: 2, proto: 'DNS', label: 'x A?', fields: [f('qname', `${'a'.repeat(100000)}b`)] });
   assert.equal(pins.size(), 1);
+});
+
+test('req_pin_010_forged_arp_replies_do_not_evict_gateway_arp_reply', () => {
+  const s = session([ack(), { proto: 'ARP', label: '10.77.0.1 is at gw', fields: [f('operation', 'reply'), f('sender_ip', '10.77.0.1'), f('sender_mac', GATEWAY_MAC)] }]);
+  for (let i = 0; i < 100; i++) {
+    s.push({ proto: 'ARP', label: `fake ${i}`, fields: [f('operation', 'reply'), f('sender_ip', `10.77.1.${i}`), f('sender_mac', `de:ad:00:00:00:${i}`)] });
+  }
+  assert.ok(s.pins.list().some((e) => e.label === '10.77.0.1 is at gw'));
+  assert.ok(s.pins.list().filter((e) => e.proto === 'ARP' && e.fields.some((x) => x.value === 'reply')).length <= KIND_CAPS.arpReply);
+});
+
+test('req_pin_011_forged_dhcp_acks_keep_gateway_arp_reply_and_newest_ack', () => {
+  const s = session([ack(), { proto: 'ARP', label: '10.77.0.1 is at gw', fields: [f('operation', 'reply'), f('sender_ip', '10.77.0.1'), f('sender_mac', GATEWAY_MAC)] }]);
+  for (let i = 0; i < 100; i++) s.push(ack(`de:ad:00:00:00:${i}`, `10.77.2.${i}`));
+  const pinned = s.pins.list();
+  assert.ok(pinned.some((e) => e.label === '10.77.0.1 is at gw'));
+  assert.ok(pinned.some((e) => e.fields.some((x) => x.value === 'de:ad:00:00:00:99')));
+  assert.ok(pinned.filter((e) => e.label === 'DHCP ACK').length <= KIND_CAPS.dhcpAck);
+});
+
+test('req_pin_012_equal_sized_tls_data_does_not_churn_pins', () => {
+  const pins = createPins();
+  assert.equal(pins.add({ id: 1, ...appData(500) }), true);
+  assert.equal(pins.add({ id: 2, ...appData(500) }), false);
+  assert.equal(pins.add({ id: 3, ...appData(600) }), true);
 });

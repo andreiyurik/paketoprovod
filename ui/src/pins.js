@@ -84,12 +84,29 @@ export function createPins() {
     const store = kinds.get(slot.kind);
     if (slot.kind === 'tlsDataMax') {
       const current = store.get(slot.key);
-      if (current && encryptedBytes(current) > encryptedBytes(event)) return false;
+      if (current && encryptedBytes(current) >= encryptedBytes(event)) return false;
     }
     store.delete(slot.key);
     store.set(slot.key, event);
-    if (store.size > KIND_CAPS[slot.kind]) store.delete(store.keys().next().value);
+    if (store.size > KIND_CAPS[slot.kind]) evict(slot.kind, store);
     return true;
+  }
+
+  function protectedKey(kind) {
+    if (kind !== 'arpReply') return null;
+    const acks = kinds.get('dhcpAck');
+    const newest = [...acks.values()].at(-1);
+    return newest ? field(newest, 'router') : null;
+  }
+
+  function evict(kind, store) {
+    const keep = protectedKey(kind);
+    for (const key of store.keys()) {
+      if (key !== keep) {
+        store.delete(key);
+        return;
+      }
+    }
   }
 
   function list() {

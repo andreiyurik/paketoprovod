@@ -65,6 +65,8 @@ const issuers = (events, only) =>
 
 const NOT_KNOWN_HERE = 'MAC самого сервера (в этой сети его не знает никто)';
 
+export const eventsForStep = (step, live, known) => (step.recent ? live : known);
+
 export const MISSIONS = [
   {
     id: 'born',
