@@ -2,6 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
   import { explain } from './explain.js';
+  import { LAB_ROUTER } from './lab.js';
   import { fieldLabel } from './fieldNames.js';
   import { settings, task, toggleLevel, toggleTeacher, toggleProjector } from './settings.svelte.js';
   import { sessionOf, stepOf, STEP_MARKS } from './session.js';
@@ -24,7 +25,6 @@
   const ROW = 46;
   const HEADER = 30;
   const TOP = 14;
-  const LAB_ROUTER = '10.77.0.1';
 
   let enabled = $state(new Set(PROTOCOLS));
   let selectedId = $state(null);

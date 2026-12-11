@@ -1,3 +1,5 @@
+import { PORTAL_URL } from './lab.js';
+
 const field = (event, name) => event.fields.find((f) => f.name === name)?.value;
 const layerField = (event, layer, name) =>
   event.layers?.find((l) => l.name === layer)?.fields.find((f) => f.name === name)?.value;
@@ -270,8 +272,8 @@ export const MISSIONS = [
     steps: [
       {
         kind: 'observe',
-        text: 'С телефона в Wi-Fi Beryl-Lab откройте учебную страницу http://10.77.0.1:8080/ (именно http, не https), придумайте логин и пароль (настоящие нельзя!) и нажмите «Войти». В демо форма отправится сама. Дождитесь пакета HTTP POST.',
-        hints: ['Адрес страницы: http://10.77.0.1:8080/', 'Если браузер сам переходит на https, допишите http:// вручную.'],
+        text: `С телефона в Wi-Fi Beryl-Lab откройте учебную страницу ${PORTAL_URL} (именно http, не https), придумайте логин и пароль (настоящие нельзя!) и нажмите «Войти». В демо форма отправится сама. Дождитесь пакета HTTP POST.`,
+        hints: [`Адрес страницы: ${PORTAL_URL}`,'Если браузер сам переходит на https, допишите http:// вручную.'],
         focus: { proto: 'HTTP', text: 'POST' },
         done: (events) => !!httpLogin(events)
       },
