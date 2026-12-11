@@ -56,10 +56,14 @@ exit 0'
 fake uci 'echo "uci $*" >> "$CALLS"; case "$*" in *" get "*) exit 1 ;; esac; exit 0'
 fake tcpdump 'echo "tcpdump $*" >> "$CALLS"; sleep 300 & trap "kill $!; exit 0" TERM; wait'
 fake logread 'exit 0'
-fake nc 'echo "nc $*" >> "$CALLS"; [ -f "$NC_OPEN" ]'
+fake nc 'echo "nc $*" >> "$CALLS"
+if [ "$#" -ne 2 ]; then echo "BusyBox v1.37.0 multi-call binary. Usage: nc [IPADDR PORT]" >&2; exit 1; fi
+case "$1" in -*) echo "Usage: nc [IPADDR PORT]" >&2; exit 1 ;; esac
+if [ -f "$NC_HANG" ]; then echo "$$" > "$NC_HANG"; exec sleep 300; fi
+[ -f "$NC_OPEN" ]'
 
 real_nc="$(command -v nc || true)"
-export CALLS="$calls" NFT_COUNT="$work/nft.count" NFT_STATE="$work/nft.state" TC_STATE="$work/tc.state" NC_OPEN="$work/nc.open"
+export CALLS="$calls" NFT_COUNT="$work/nft.count" NFT_STATE="$work/nft.state" TC_STATE="$work/tc.state" NC_OPEN="$work/nc.open" NC_HANG="$work/nc.hang"
 export LAB_ROOT="$root" LAB_PROXY_WAIT_SECONDS=2
 export PATH="$bin:$PATH"
 
@@ -138,6 +142,25 @@ check "remote proxy reported healthy" kv_has proxy=ok
 rm -f "$NC_OPEN"
 check "remote proxy going away is reported down" kv_has proxy=down
 lab stop > /dev/null 2>&1
+
+hang_case() {
+    : > "$NC_HANG"
+    started="$(date +%s)"
+    lab mitm > /dev/null 2> "$work/err5"
+    code=$?
+    elapsed=$(( $(date +%s) - started ))
+    hung_pid="$(cat "$NC_HANG")"
+    rm -f "$NC_HANG"
+    check "$1: hanging nc makes mitm fail" [ "$code" -ne 0 ]
+    check "$1: hanging nc is bounded to a few seconds" [ "$elapsed" -le 8 ]
+    check "$1: hanging nc leaves no stray process" sh -c "! kill -0 '$hung_pid' 2>/dev/null"
+    check "$1: hanging nc installs no rules" [ ! -f "$NFT_STATE" ]
+}
+hang_case "native timeout"
+printf '#!/bin/sh\nexit 125\n' > "$bin/timeout"
+chmod +x "$bin/timeout"
+hang_case "fallback timeout"
+rm -f "$bin/timeout"
 
 for fail_at in 1 3 5; do
     : > "$NC_OPEN"
