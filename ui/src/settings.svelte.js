@@ -8,6 +8,11 @@ export const settings = $state({
   projector: localStorage.getItem(PROJECTOR_KEY) === '1'
 });
 
+export function setLevel(level) {
+  settings.level = level === 'detailed' ? 'detailed' : 'simple';
+  localStorage.setItem(LEVEL_KEY, settings.level);
+}
+
 export function toggleLevel() {
   settings.level = settings.level === 'simple' ? 'detailed' : 'simple';
   localStorage.setItem(LEVEL_KEY, settings.level);
