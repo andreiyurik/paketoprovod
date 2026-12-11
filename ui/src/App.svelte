@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
+  import { combine } from './pins.js';
   import { explain } from './explain.js';
   import { LAB_ROUTER } from './lab.js';
   import { fieldLabel } from './fieldNames.js';
@@ -37,6 +38,9 @@
   let scrollerWidth = $state(900);
   let theme = $state(localStorage.getItem('theme') ?? '');
   let focus = $state(null);
+  let inspected = $state(null);
+
+  const known = $derived(combine(stream.state.pinned, stream.state.events));
 
   const isFocused = (event) =>
     !!focus && event.proto === focus.proto && event.label.includes(focus.text);
@@ -49,7 +53,7 @@
 
   const aliases = $derived.by(() => {
     const map = new Map();
-    for (const event of stream.state.events) {
+    for (const event of known) {
       const get = (name) => event.fields.find((f) => f.name === name)?.value;
       const mac = get('sender_mac') ?? get('client_mac');
       const ip = get('sender_ip') ?? get('your_ip');
@@ -88,7 +92,7 @@
 
   const hostNames = $derived.by(() => {
     const names = new Map();
-    for (const event of stream.state.events) {
+    for (const event of known) {
       if (event.proto !== 'DNS') continue;
       const qname = event.fields.find((f) => f.name === 'qname')?.value;
       for (const f of event.fields) {
@@ -101,7 +105,7 @@
   const deviceNames = $derived.by(() => {
     const byMac = new Map();
     const clients = new Map();
-    for (const event of stream.state.events) {
+    for (const event of known) {
       if (event.proto !== 'DHCP') continue;
       const get = (name) => event.fields.find((f) => f.name === name)?.value;
       const mac = get('client_mac');
@@ -143,6 +147,7 @@
   });
 
   const selected = $derived(
+    inspected ??
     (!follow ? visible.find((e) => e.id === selectedId) : null) ?? visible.at(-1) ?? null
   );
 
@@ -154,7 +159,13 @@
     }
   });
 
+  function openPinned(event) {
+    inspected = { ...event, from: aliases.get(event.src) ?? event.src, to: aliases.get(event.dst) ?? event.dst };
+    tab = 'packet';
+  }
+
   function clearAll() {
+    inspected = null;
     follow = true;
     selectedId = null;
     pinLost = false;
@@ -162,6 +173,7 @@
   }
 
   function toggleFollow() {
+    inspected = null;
     follow = !follow;
     pinLost = false;
     selectedId = follow ? null : (selected?.id ?? null);
@@ -227,6 +239,7 @@
   }
 
   function select(id) {
+    inspected = null;
     selectedId = id;
     follow = false;
     pinLost = false;
@@ -380,7 +393,7 @@
       <Observer events={stream.state.events} lab={stream.state.lab} />
     {/if}
     <div hidden={tab !== 'missions'}>
-      <Missions events={stream.state.events} lab={stream.state.lab} onfocus={(f) => (focus = f)} />
+      <Missions events={known} live={stream.state.events} pinned={stream.state.pinned} onopen={openPinned} lab={stream.state.lab} onfocus={(f) => (focus = f)} />
     </div>
     {#if tab === 'lab'}
       <Controls {stream} />
