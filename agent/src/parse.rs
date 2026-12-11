@@ -969,3 +969,60 @@ impl Parser {
         })
     }
 }
+
+#[cfg(test)]
+mod fuzz_tests {
+    use super::*;
+    use crate::demo::scenario;
+
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    #[test]
+    fn req_parse_fuzz_001_no_panic_on_arbitrary_bytes() {
+        let mut rng = XorShift(0x9e3779b97f4a7c15);
+        let mut parser = Parser::default();
+        let mut buffers = 0usize;
+        for _ in 0..100_000 {
+            let len = (rng.next() % 1600) as usize;
+            let frame: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+            parser.parse(&frame, 0);
+            buffers += 1;
+        }
+        let samples: Vec<Vec<u8>> = [false, true]
+            .into_iter()
+            .flat_map(|mitm| scenario(mitm).into_iter().map(|(_, frame)| frame))
+            .collect();
+        for sample in &samples {
+            for cut in 0..=sample.len() {
+                parser.parse(&sample[..cut], 0);
+                buffers += 1;
+            }
+            for _ in 0..(120_000 / samples.len() + 1) {
+                let mut mutated = sample.clone();
+                let flips = 1 + rng.next() % 4;
+                for _ in 0..flips {
+                    let at = (rng.next() % mutated.len().max(1) as u64) as usize;
+                    if let Some(byte) = mutated.get_mut(at) {
+                        *byte ^= 1 << (rng.next() % 8);
+                    }
+                }
+                if rng.next() % 4 == 0 {
+                    let keep = (rng.next() % (mutated.len() as u64 + 1)) as usize;
+                    mutated.truncate(keep);
+                }
+                parser.parse(&mutated, 0);
+                buffers += 1;
+            }
+        }
+        assert!(buffers >= 200_000);
+    }
+}
