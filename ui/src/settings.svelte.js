@@ -5,7 +5,8 @@ const PROJECTOR_KEY = 'paketoprovod.projector';
 export const settings = $state({
   level: localStorage.getItem(LEVEL_KEY) === 'detailed' ? 'detailed' : 'simple',
   teacher: localStorage.getItem(TEACHER_KEY) === '1',
-  projector: localStorage.getItem(PROJECTOR_KEY) === '1'
+  projector: localStorage.getItem(PROJECTOR_KEY) === '1',
+  bytesOpen: null
 });
 
 export function setLevel(level) {

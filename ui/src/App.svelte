@@ -27,6 +27,8 @@
 
   let enabled = $state(new Set(PROTOCOLS));
   let selectedId = $state(null);
+  let follow = $state(true);
+  let pinLost = $state(false);
   let scroller = $state();
   const alreadyKnown = localStorage.getItem('paketoprovod.welcomed') !== null || localStorage.getItem('paketoprovod.progress') !== null;
   let tab = $state(alreadyKnown ? 'packet' : 'missions');
@@ -139,7 +141,23 @@
     return { items, height: y + 20 };
   });
 
-  const selected = $derived(visible.find((e) => e.id === selectedId) ?? visible.at(-1) ?? null);
+  const selected = $derived(
+    (!follow ? visible.find((e) => e.id === selectedId) : null) ?? visible.at(-1) ?? null
+  );
+
+  $effect(() => {
+    if (!follow && selectedId !== null && !visible.some((e) => e.id === selectedId)) {
+      follow = true;
+      selectedId = null;
+      pinLost = true;
+    }
+  });
+
+  function toggleFollow() {
+    follow = !follow;
+    pinLost = false;
+    selectedId = follow ? null : (selected?.id ?? null);
+  }
   const narrow = $derived(scrollerWidth < 520);
   const gutter = $derived(narrow ? 38 : 60);
   const count = $derived(Math.max(hosts.length, 2));
@@ -179,6 +197,8 @@
       const next = visible[index + (key.key === 'ArrowDown' ? 1 : -1)];
       if (!next) return;
       selectedId = next.id;
+      follow = false;
+      pinLost = false;
       tick().then(() => scroller?.querySelector(`[data-id="${next.id}"]`)?.focus());
     }
   }
@@ -200,6 +220,8 @@
 
   function select(id) {
     selectedId = id;
+    follow = false;
+    pinLost = false;
     tab = 'packet';
   }
 
@@ -355,6 +377,10 @@
     {#if tab === 'lab'}
       <Controls {stream} />
     {:else if tab === 'packet' && selected}
+      <button class="follow-toggle" aria-pressed={follow} onclick={toggleFollow}>Следить за последним</button>
+      {#if pinLost}
+        <p class="pin-note">Выбранный пакет исчез из списка или скрыт фильтром, панель снова следит за последним.</p>
+      {/if}
       {#if task.text}
         <div class="task-banner">
           <small>{task.title}</small>
