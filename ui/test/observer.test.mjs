@@ -8,19 +8,26 @@ const flow = (srcIp, srcPort, dstIp, dstPort) => [
   { name: 'TCP', fields: [f('src_port', srcPort), f('dst_port', dstPort)] }
 ];
 const dnsQuery = (name, ts) => ({ proto: 'DNS', label: `${name} A?`, ts_ms: ts, fields: [f('qname', name)] });
-const hello = (name, ts) => ({
+const hello = (name, ts, srcPort = '51514') => ({
   proto: 'TLS',
   label: `ClientHello → ${name}`,
   ts_ms: ts,
-  fields: [f('sni', name), f('tls_version', 'TLS 1.3'), f('tls_stage', 'client_hello')],
-  layers: flow('10.77.0.101', '51514', '93.184.216.34', '443')
+  fields: [f('sni', name), f('tls_version', 'TLS 1.3'), f('tls_stage', 'hello')],
+  layers: flow('10.77.0.101', srcPort, '93.184.216.34', '443')
 });
-const data = (bytes, ts) => ({
+const serverHello = (version, ts) => ({
   proto: 'TLS',
-  label: `Application Data ${bytes}`,
+  label: `ServerHello (${version})`,
+  ts_ms: ts,
+  fields: [f('tls_version', version), f('cipher', 'TLS_AES_256_GCM_SHA384'), f('tls_stage', 'hello')],
+  layers: flow('93.184.216.34', '443', '10.77.0.101', '51514')
+});
+const data = (bytes, ts, dstPort = '51514') => ({
+  proto: 'TLS',
+  label: `Application Data 🔒 ${bytes} Б`,
   ts_ms: ts,
   fields: [f('encrypted_bytes', String(bytes)), f('tls_stage', 'data')],
-  layers: flow('93.184.216.34', '443', '10.77.0.101', '51514')
+  layers: flow('93.184.216.34', '443', '10.77.0.101', dstPort)
 });
 const cert = (issuer, ts) => ({
   proto: 'TLS',
@@ -99,4 +106,54 @@ test('req_obs_008_data_without_flow_layers_is_not_attributed', () => {
   const orphan = { proto: 'TLS', label: 'Application Data', ts_ms: 3, fields: [f('encrypted_bytes', '50'), f('tls_stage', 'data')] };
   const summary = summarizeObserver([hello('example.org', 1), orphan]);
   assert.equal(summary.sites[0].dataPackets, 0);
+});
+
+test('req_obs_009_missing_sni_dash_is_hidden_flow_not_a_site_named_dash', () => {
+  const summary = summarizeObserver([hello('—', 1), data(100, 2)]);
+  assert.equal(summary.sites.length, 1);
+  assert.equal(summary.sites[0].name, null);
+  assert.equal(summary.sites[0].hidden, true);
+  assert.equal(summary.sites[0].dstIp, '93.184.216.34');
+  assert.equal(summary.sites[0].dataBytes, 100);
+});
+
+test('req_obs_010_port_reuse_starts_new_entry', () => {
+  const summary = summarizeObserver([hello('a.test', 1), data(10, 2), hello('b.test', 3), data(20, 4)]);
+  assert.deepEqual(summary.sites.map((s) => [s.name, s.dataBytes]), [['a.test', 10], ['b.test', 20]]);
+});
+
+test('req_obs_011_flow_without_client_hello_goes_to_unnamed_entry_by_ip', () => {
+  const summary = summarizeObserver([data(50, 1, '40000'), data(70, 2, '40001')]);
+  assert.equal(summary.sites.length, 1);
+  assert.equal(summary.sites[0].unnamed, true);
+  assert.equal(summary.sites[0].dstIp, '93.184.216.34');
+  assert.equal(summary.sites[0].dataBytes, 120);
+});
+
+test('req_obs_012_passport_and_bypass_not_flagged_but_passwd_and_pwd_are', () => {
+  assert.equal(summarizeObserver([post('passport=123&bypass=1')]).hasPassword, false);
+  assert.equal(summarizeObserver([post('PASSWD=x')]).hasPassword, true);
+  assert.equal(summarizeObserver([post('pwd=x')]).hasPassword, true);
+  assert.equal(summarizeObserver([post('Pass=x')]).hasPassword, true);
+});
+
+test('req_obs_013_malformed_percent_encoding_does_not_throw', () => {
+  const summary = summarizeObserver([post('password=100%&user=a%20b')]);
+  assert.equal(summary.http[0].form[0].value, '100%');
+  assert.equal(summary.http[0].form[1].value, 'a b');
+  assert.equal(summary.hasPassword, true);
+});
+
+test('req_obs_014_lab_decrypt_mode_sets_proxy_reads_without_issuer', () => {
+  assert.equal(summarizeObserver([hello('a.test', 1)], { mode: 'mitm' }).labProxyReads, true);
+  assert.equal(summarizeObserver([hello('a.test', 1)], { mode: 'passive' }).labProxyReads, false);
+  assert.equal(summarizeObserver([hello('a.test', 1)]).labProxyReads, false);
+});
+
+test('req_obs_015_server_hello_gives_negotiated_version_else_offered_kept', () => {
+  const withServer = summarizeObserver([hello('a.test', 1), serverHello('TLS 1.3', 2)]);
+  assert.equal(withServer.sites[0].negotiatedVersion, 'TLS 1.3');
+  const without = summarizeObserver([hello('a.test', 1)]);
+  assert.equal(without.sites[0].negotiatedVersion, null);
+  assert.equal(without.sites[0].offeredVersion, 'TLS 1.3');
 });
