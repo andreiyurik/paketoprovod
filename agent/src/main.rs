@@ -3,6 +3,7 @@ mod demo;
 mod history;
 mod lab;
 mod parse;
+mod portal;
 mod reassembly;
 #[cfg(test)]
 mod reassembly_tests;
@@ -37,6 +38,7 @@ struct Config {
     ui_dir: PathBuf,
     control: bool,
     lab_ctl: String,
+    portal: Option<String>,
 }
 
 #[derive(Clone)]
@@ -63,18 +65,23 @@ struct ModeRequest {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: paketod (--iface <name> | --replay <file.pcap> | --demo) [--listen <addr:port>] [--ui <dir>] [--control] [--lab-ctl <path>]"
+        "usage: paketod (--iface <name> | --replay <file.pcap> | --demo) [--listen <addr:port>] [--ui <dir>] [--control] [--lab-ctl <path>] [--portal <lab-ip:port>]"
     );
     std::process::exit(2);
 }
 
 fn parse_args() -> Config {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from(args: impl Iterator<Item = String>) -> Config {
     let mut source = None;
     let mut listen = "0.0.0.0:8077".to_string();
     let mut ui_dir = PathBuf::from("ui");
     let mut control = false;
     let mut lab_ctl = "/usr/bin/lab-ctl".to_string();
-    let mut args = std::env::args().skip(1);
+    let mut portal = None;
+    let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--iface" => source = Some(Source::Live(args.next().unwrap_or_else(|| usage()))),
@@ -88,6 +95,7 @@ fn parse_args() -> Config {
             "--ui" => ui_dir = PathBuf::from(args.next().unwrap_or_else(|| usage())),
             "--control" => control = true,
             "--lab-ctl" => lab_ctl = args.next().unwrap_or_else(|| usage()),
+            "--portal" => portal = Some(args.next().unwrap_or_else(|| usage())),
             _ => usage(),
         }
     }
@@ -97,6 +105,7 @@ fn parse_args() -> Config {
         ui_dir,
         control,
         lab_ctl,
+        portal,
     }
 }
 
@@ -195,6 +204,19 @@ async fn main() {
         (_, true) => Backend::LabCtl(config.lab_ctl.clone()),
         (_, false) => Backend::Disabled,
     };
+    if let Some(text) = &config.portal {
+        match portal::bind_address(text) {
+            Ok(addr) => {
+                tokio::spawn(async move {
+                    if let Err(err) = portal::serve(addr).await {
+                        eprintln!("training portal stopped on {addr}: {err}");
+                    }
+                });
+                println!("training portal on http://{addr}");
+            }
+            Err(err) => eprintln!("training portal disabled: {err}"),
+        }
+    }
     let capture_hub = hub.clone();
     let capture_lab = lab.clone();
     std::thread::spawn(move || {
@@ -225,4 +247,17 @@ async fn main() {
         });
     println!("paketod listening on http://{}", config.listen);
     axum::serve(listener, app).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn req_portal_005_disabled_by_default() {
+        let config = parse_args_from(["--demo".to_string()].into_iter());
+        assert!(config.portal.is_none());
+        let config = parse_args_from(["--demo", "--portal", "10.77.0.1:8080"].map(String::from).into_iter());
+        assert_eq!(config.portal.as_deref(), Some("10.77.0.1:8080"));
+    }
 }

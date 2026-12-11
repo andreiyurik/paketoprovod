@@ -438,3 +438,24 @@ fn req_reasm_fuzz_001_no_panic_on_arbitrary_segment_streams() {
         }
     }
 }
+
+#[test]
+fn req_portal_006_post_to_portal_is_parsed_as_http_event_with_body() {
+    let body = "user=pirat42&password=kotik123";
+    let request = format!(
+        "POST /login HTTP/1.1\r\nHost: 10.77.0.1:8080\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let portal_ip = [10, 77, 0, 1];
+    let mut segment = tcp(CLIENT_PORT, 8080, 3001, 1, 0x18, &[]);
+    segment.extend_from_slice(request.as_bytes());
+    let frame = ethernet(ROUTER_MAC, CLIENT_MAC, 0x0800, &ipv4(CLIENT_IP, portal_ip, 6, &segment));
+    let event = Parser::default().parse(&frame, 0).unwrap();
+    assert_eq!(event.proto, "HTTP");
+    assert_eq!(field(&event, "method"), Some("POST"));
+    assert_eq!(field(&event, "path"), Some("/login"));
+    assert_eq!(field(&event, "host"), Some("10.77.0.1:8080"));
+    assert_eq!(field(&event, "body"), Some(body));
+    assert_eq!(field(&event, "dst_port"), Some("8080"));
+    assert_eq!(event.dst, "10.77.0.1");
+}
