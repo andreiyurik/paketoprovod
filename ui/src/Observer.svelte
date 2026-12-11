@@ -3,15 +3,20 @@
   import { settings } from './settings.svelte.js';
   import { summarizeObserver } from './observer.js';
 
-  let { events } = $props();
+  let { events, lab = null } = $props();
 
-  const summary = $derived(summarizeObserver(events));
+  const summary = $derived(summarizeObserver(events, lab));
   const simple = $derived(settings.level === 'simple');
   const pick = (simpleText, detailedText) => (simple ? simpleText : detailedText);
   const clock = (ts) => new Date(ts).toLocaleTimeString('ru-RU', { hour12: false });
   const postcard = $derived(summary.http.find((item) => item.hasPassword) ?? summary.http[0] ?? null);
-  const envelope = $derived(summary.sites[0] ?? null);
+  const envelope = $derived(summary.sites.find((site) => site.name) ?? summary.sites[0] ?? null);
   const hasBytes = (site) => site.dataPackets > 0;
+  const siteTitle = (site) =>
+    site.name ?? (site.unnamed ? `без имени (${site.dstIp})` : `имя скрыто (нет SNI или ECH)${site.dstIp ? `, ${site.dstIp}` : ''}`);
+  const versionText = (site) =>
+    site.negotiatedVersion ?? (site.offeredVersion ? `предложена ${site.offeredVersion}` : null);
+  const sameSite = $derived(!postcard || !envelope || postcard.host === envelope.name);
 </script>
 
 <div class="observer">
@@ -20,7 +25,7 @@
   {#if summary.empty}
     <p class="empty">
       {pick(
-        'Пока тихо: провайдеру нечего подглядывать. Откройте сайт на телефоне, и здесь появится всё, что о вас видно со стороны.',
+        'Пока ничего не поймано. Откройте сайт на телефоне, и здесь появится то, что видно со стороны.',
         'Пока нет ни DNS-запросов, ни TLS, ни HTTP. Откройте сайт на подключённом устройстве: здесь появится то, что видит наблюдатель на пути трафика.'
       )}
     </p>
@@ -33,11 +38,11 @@
       <Help term="nat" />
     </p>
 
-    {#if summary.mitmIssuer}
+    {#if summary.labProxyReads}
       <div class="alert">
         🎭 {pick(
-          'Здесь посередине стоит лабораторный прокси. Сертификат подписан Lab CA, значит прокси читает содержимое HTTPS. Это не то, что увидел бы обычный провайдер.',
-          `Сертификат выдан «${summary.mitmIssuer}»: лабораторный прокси завершает TLS сам и читает содержимое. Обычный провайдер так не может, это следствие режима MITM.`
+          'В этом режиме лабораторный прокси посередине читает и содержимое HTTPS. Обычный провайдер так не может.',
+          `Лабораторный прокси завершает TLS сам и читает содержимое (режим расшифровки${summary.mitmIssuer ? `, издатель «${summary.mitmIssuer}»` : ''}). Обычный провайдер так не может. В TLS 1.3 сам сертификат зашифрован, поэтому посторонний наблюдатель не увидит и издателя.`
         )}
         <Help term="mitm_observer" />
       </div>
@@ -46,7 +51,7 @@
     {#if postcard && envelope}
       <div class="compare" aria-label="Открытка против конверта">
         <div class="card postcard">
-          <h3>📮 Открытка (HTTP)</h3>
+          <h3>📮 Открытка (HTTP){#if !sameSite}: {postcard.host ?? 'сайт без Host'}{/if}</h3>
           <p class="note-line">{pick('Читает любой по дороге', 'Всё открытым текстом')}</p>
           <dl>
             <dt>Сайт</dt><dd>{postcard.host ?? 'нет Host'}{postcard.path}</dd>
@@ -55,19 +60,19 @@
           </dl>
         </div>
         <div class="card envelope">
-          <h3>✉️ Конверт (HTTPS)</h3>
+          <h3>✉️ Конверт (HTTPS){#if !sameSite}: {siteTitle(envelope)}{/if}</h3>
           <p class="note-line">{pick('Виден только адрес', 'Видны адрес и размер')}</p>
           <dl>
-            <dt>Кому</dt><dd>{envelope.name}{envelope.dstIp ? ` (${envelope.dstIp})` : ''}</dd>
-            {#if hasBytes(envelope)}<dt>Размер</dt><dd>{envelope.dataPackets} пакетов, {envelope.dataBytes} Б</dd>{/if}
-            <dt>Внутри</dt><dd>{envelope.mitm ? 'скрыто от провайдера, но читает прокси' : '🔒 скрыто'}</dd>
+            <dt>Кому</dt><dd>{siteTitle(envelope)}{envelope.name && envelope.dstIp ? ` (${envelope.dstIp})` : ''}</dd>
+            {#if hasBytes(envelope)}<dt>Размер</dt><dd>{envelope.dataPackets} пак., {envelope.dataBytes} Б шифр.</dd>{/if}
+            <dt>Внутри</dt><dd>{summary.labProxyReads ? 'скрыто от провайдера, но читает лабораторный прокси' : '🔒 скрыто'}</dd>
           </dl>
         </div>
       </div>
     {/if}
 
     <section>
-      <h3>🔎 {pick('Какие сайты вы искали', 'DNS: имена, которые вы спрашивали')} <Help term="DNS" /></h3>
+      <h3>🔎 {pick('Какие имена спрашивали устройства', 'DNS: какие имена спрашивали устройства')} <Help term="DNS" /></h3>
       {#if summary.dns.length}
         <ul class="rows">
           {#each summary.dns as item}
@@ -76,8 +81,8 @@
         </ul>
         <p class="small">
           {pick(
-            'Провайдер знает, какие сайты вы искали, пока вопрос идёт открыто.',
-            'Видно, пока DNS не зашифрован. DoH и DoT прячут сам вопрос, но IP-адрес и SNI остаются.'
+            'Пока вопрос идёт открыто, его видно. Приложения и телефон спрашивают имена и сами, в фоне, поэтому это не всегда сайты, которые вы открывали.',
+            'Видно, пока DNS не зашифрован. Это запросы всех устройств лаборатории, включая фоновые запросы ОС и приложений. DoH и DoT прячут сам вопрос, но IP-адрес и SNI остаются.'
           )}
           <Help term="doh_dot" />
         </p>
@@ -92,18 +97,22 @@
         <ul class="rows">
           {#each summary.sites as site}
             <li>
-              <b>{site.name}</b>
+              <b>{siteTitle(site)}</b>
               <span class="meta">
-                {site.dstIp ?? ''}{site.version ? ` · ${site.version}` : ''}
-                {#if hasBytes(site)} · {site.dataPackets} пак., {site.dataBytes} Б{/if}
+                {site.dstIp ?? ''}{versionText(site) ? ` · ${versionText(site)}` : ''}
+                {#if hasBytes(site)} · {site.dataPackets} пак., {site.dataBytes} Б шифр.{/if}
               </span>
             </li>
           {/each}
         </ul>
         <p class="small">
           {pick(
-            'Имя сайта видно, содержимое нет.',
-            'Имя видно, содержимое Application Data нет. Адрес, размеры и время видны всегда.'
+            'Имя сайта обычно видно, содержимое нет. Байты считаются в обе стороны.',
+            'Имя (SNI) видно, если не включён ECH; содержимое Application Data нет. Байты: все зашифрованные записи в обе стороны, в TLS 1.3 сюда входит и часть рукопожатия, это не размер страницы. Адрес, размеры и время видны.'
+          )}
+          {pick(
+            'Панель понимает только TCP. Трафик QUIC (HTTP/3, UDP 443) здесь не разбирается, поэтому пустой список не значит, что шифрованного трафика не было.',
+            'Панель разбирает только TCP: QUIC/HTTP/3 (UDP 443) не анализируется, пустой список не доказывает отсутствие шифрованного трафика.'
           )}
         </p>
       {:else}
@@ -137,7 +146,7 @@
       <h3>🙈 {pick('Что НЕ видно', 'Что наблюдатель не видит')}</h3>
       <p class="small">
         {pick(
-          'Что внутри «конвертов» HTTPS: страницы, пароли, переписку. Но адрес, размер и время видны всегда.',
+          'Что внутри «конвертов» HTTPS: страницы, пароли, переписку. Адрес, размер и время при этом видны.',
           'Содержимое TLS Application Data: страницы, заголовки, пароли. IP-адреса, размеры и время пакетов остаются видны всегда.'
         )}
       </p>

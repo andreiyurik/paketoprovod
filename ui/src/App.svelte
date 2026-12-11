@@ -296,7 +296,7 @@
       <button role="tab" aria-selected={tab === 'observer'} class:active={tab === 'observer'} onclick={() => (tab = 'observer')}>Провайдер</button>
     </div>
     {#if tab === 'observer'}
-      <Observer events={stream.state.events} />
+      <Observer events={stream.state.events} lab={stream.state.lab} />
     {/if}
     <div hidden={tab !== 'missions'}>
       <Missions events={stream.state.events} lab={stream.state.lab} onfocus={(f) => (focus = f)} />
