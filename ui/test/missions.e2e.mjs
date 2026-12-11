@@ -1,9 +1,11 @@
 import { MISSIONS } from '../src/missions.js';
+import { assertSimulated } from './e2eGuard.mjs';
 
 const BASE = (process.argv[2] ?? process.env.AGENT_URL ?? 'http://127.0.0.1:8096').replace(/\/$/, '');
-const STEP_TIMEOUT_MS = Number(process.env.STEP_TIMEOUT_MS ?? 90000);
+const STEP_TIMEOUT_MS = Number(process.env.STEP_TIMEOUT_MS ?? 45000);
 const LATE_WINDOW = Number(process.env.LATE_WINDOW ?? 60);
-const PASSIVE_WAIT_MS = Number(process.env.PASSIVE_WAIT_MS ?? 30000);
+const NO_ACTION_WAIT_MS = Number(process.env.NO_ACTION_WAIT_MS ?? 8000);
+const ACTION_TEXT = /включите|нажмите|верните|переключите/i;
 const MAX_EVENTS = 600;
 const INITIAL_LAB = { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 } };
 const CANDIDATE_LABS = [
@@ -77,16 +79,6 @@ function locate(value, focus) {
 
 const describe = (hit) => `#${hit.event.id} ${hit.event.proto} "${hit.event.label}" ${hit.field.where ?? ''}.${hit.field.name} (${hit.age} назад)`;
 
-function needsLab(step) {
-  return step.kind === 'observe' && step.done.length >= 2 && /lab/.test(step.done.toString());
-}
-
-function plan(step) {
-  const current = lab;
-  if (step.done(events, current)) return null;
-  return CANDIDATE_LABS.find((candidate) => step.done(events, candidate)) ?? undefined;
-}
-
 async function waitFor(predicate, timeoutMs) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -134,44 +126,35 @@ function checkFocusAndHints(mission, index, step) {
 
 async function runStep(mission, index, step) {
   const label = `${mission.id}`;
-  const extra = checkFocusAndHints(mission, index, step);
-  const suffix = extra.length ? ` | ${extra.join('; ')}` : '';
-  const failed = extra.length > 0;
   let status;
   let evidence;
 
   if (step.kind === 'observe') {
-    const immediate = step.done(events, lab);
-    if (immediate) {
-      status = 'auto-passed-without-action';
-      evidence = needsLab(step) ? `lab=${JSON.stringify(lab)}` : 'условие истинно в момент начала шага';
-      const requiresAction = needsLab(step) || /включите|нажмите|верните|переключ/i.test(step.text);
-      if (!requiresAction) {
-        status = 'ok';
-        evidence = `${evidence} (ожидание трафика, действие не требуется)`;
-      }
+    if (step.done(events, lab)) {
+      const asksForAction = ACTION_TEXT.test(step.text);
+      status = asksForAction ? 'auto-passed-without-action' : 'ok';
+      evidence = asksForAction ? `условие истинно до действия, lab=${JSON.stringify(lab)}` : 'условие истинно в момент начала шага (ожидание трафика, действие не требуется)';
     } else {
-      const target = plan(step);
-      if (target) await applyLab(target);
-      let reached = await waitFor(() => step.done(events, lab), target ? STEP_TIMEOUT_MS : PASSIVE_WAIT_MS);
-      let used = target;
-      if (!reached && !target) {
-        for (const candidate of CANDIDATE_LABS.slice(1)) {
-          await applyLab(candidate);
-          reached = await waitFor(() => step.done(events, lab), STEP_TIMEOUT_MS);
-          if (reached) {
-            used = candidate;
-            break;
-          }
-        }
+      let reached = await waitFor(() => step.done(events, lab), NO_ACTION_WAIT_MS);
+      let used = null;
+      for (const candidate of CANDIDATE_LABS) {
+        if (reached) break;
+        await applyLab(candidate);
+        reached = await waitFor(() => step.done(events, lab), STEP_TIMEOUT_MS);
+        if (reached) used = candidate;
       }
       status = reached ? 'ok' : 'timeout';
-      evidence = used ? `действие: mode=${used.mode} chaos=${JSON.stringify(used.chaos)}` : 'дождались трафика';
-      if (reached && used && !target && !/включите|нажмите|верните|переключ|режим|пресет/i.test(step.text)) {
-        status = 'needs-undocumented-action';
-      }
+      evidence = used ? `действие: mode=${used.mode} chaos=${JSON.stringify(used.chaos)}` : 'дождались трафика без действий';
+      if (reached && used && !ACTION_TEXT.test(step.text)) status = 'needs-undocumented-action';
     }
   } else {
+    const answerReady = () => {
+      const ready = answersOf(step.kind === 'choice' ? step.correct(events) : step.expected(events));
+      if (step.kind !== 'choice') return ready.length > 0;
+      const shown = step.options(events);
+      return ready.length > 0 && Array.isArray(shown) && ready.every((a) => shown.includes(a));
+    };
+    await waitFor(answerReady, STEP_TIMEOUT_MS);
     const expected = answersOf(step.kind === 'choice' ? step.correct(events) : step.expected(events));
     if (expected.length === 0) {
       status = 'unobtainable';
@@ -202,6 +185,9 @@ async function runStep(mission, index, step) {
     }
   }
 
+  const extra = checkFocusAndHints(mission, index, step);
+  const suffix = extra.length ? ` | ${extra.join('; ')}` : '';
+  const failed = extra.length > 0;
   if (status === 'ok' && step.kind !== 'observe') {
     const late = events.slice(-LATE_WINDOW);
     const lateAnswers = answersOf(step.kind === 'choice' ? step.correct(late) : step.expected(late));
@@ -216,24 +202,55 @@ async function runStep(mission, index, step) {
   record(label, index, step.kind, status, evidence + suffix);
 }
 
+let socket = null;
+let touched = false;
+
 async function main() {
-  await refreshLab();
-  const socket = connect();
+  assertSimulated(await refreshLab());
+  socket = connect();
   await waitFor(() => events.length > 0, 15000);
   if (!events.length) throw new Error('нет событий от агента');
   await sleep(3000);
+  touched = true;
 
   for (const mission of MISSIONS) {
     await applyLab(INITIAL_LAB);
     for (let index = 0; index < mission.steps.length; index++) await runStep(mission, index, mission.steps[index]);
   }
+}
 
+async function restore() {
+  socket?.close();
+  if (!touched) return;
+  await refreshLab();
   await applyLab(INITIAL_LAB);
   await refreshLab();
-
-  socket.close();
-  await applyLab(INITIAL_LAB);
+  if (lab.mode !== INITIAL_LAB.mode || JSON.stringify(lab.chaos) !== JSON.stringify(INITIAL_LAB.chaos)) {
+    throw new Error(`лаборатория не восстановлена: ${JSON.stringify(lab)}`);
+  }
 }
+
+let finishing = false;
+async function finish(code) {
+  if (finishing) return;
+  finishing = true;
+  try {
+    await restore();
+  } catch (error) {
+    console.error(`!!! НЕ УДАЛОСЬ ВОССТАНОВИТЬ ЛАБОРАТОРИЮ: ${error.message}`);
+    code = 3;
+  }
+  if (rows.length) {
+    console.table(rows);
+    const bad = rows.filter((r) => r.status !== 'ok');
+    for (const r of bad) console.log(`${r.mission}#${r.step} ${r.kind} ${r.status}: ${r.evidence}`);
+    console.log(`итого: ${rows.length - bad.length}/${rows.length} ok`);
+    if (bad.length && code === 0) code = 1;
+  }
+  process.exit(code);
+}
+
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => finish(130));
 
 let exitCode = 0;
 try {
@@ -241,14 +258,5 @@ try {
 } catch (error) {
   console.error('ошибка:', error.message);
   exitCode = 2;
-  try {
-    await refreshLab();
-    await applyLab(INITIAL_LAB);
-  } catch {}
 }
-
-console.table(rows);
-const bad = rows.filter((r) => r.status !== 'ok');
-for (const r of bad) console.log(`${r.mission}#${r.step} ${r.kind} ${r.status}: ${r.evidence}`);
-console.log(`итого: ${rows.length - bad.length}/${rows.length} ok`);
-process.exit(exitCode || (bad.length ? 1 : 0));
+await finish(exitCode);

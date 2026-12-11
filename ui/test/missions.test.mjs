@@ -42,3 +42,17 @@ test('req_mis_005_forged_cert_step_ignores_older_lab_ca_when_latest_is_trusted',
   const events = [cert('Paketoprovod Lab CA', 1000), cert('Trusted Root CA', 2000)];
   assert.equal(step('forgedcert', 2).done(events, mitm), false);
 });
+
+test('req_mis_006_e2e_guard_refuses_non_simulated_agent', async () => {
+  const { assertSimulated } = await import('./e2eGuard.mjs');
+  assert.throws(() => assertSimulated({ simulated: false, mode: 'passive' }), /simulated/);
+  assert.throws(() => assertSimulated(undefined), /simulated/);
+  assert.doesNotThrow(() => assertSimulated({ simulated: true }));
+});
+
+test('req_mis_007_badlink_step_says_five_percent_loss_needed', () => {
+  const text = step('badlink', 0).text;
+  assert.match(text, /5 %/);
+  assert.match(text, /Мобильная сеть/);
+  assert.ok(step('badlink', 0).hints.length > 0);
+});
