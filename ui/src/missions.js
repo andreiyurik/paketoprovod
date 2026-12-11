@@ -33,7 +33,6 @@ const formValue = (event, name) => {
   return pair ? pair.slice(name.length + 1) : null;
 };
 const clientHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ClientHello'));
-const serverHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ServerHello'));
 const certificate = (events) => findLast(events, (e) => e.proto === 'TLS' && e.fields.some((f) => f.name === 'cert_issuer'));
 const RETRANSMIT_WINDOW_MS = 15000;
 const retransmitted = (events) => {
@@ -47,6 +46,17 @@ const retransmitted = (events) => {
     return previous !== undefined && e.ts_ms - previous < RETRANSMIT_WINDOW_MS;
   });
 };
+
+const seenValues = (events, predicate, name) => [
+  ...new Set(events.filter(predicate).map((e) => field(e, name)).filter(Boolean))
+];
+const helloNames = (events) => seenValues(events, (e) => e.proto === 'TLS' && e.label.startsWith('ClientHello'), 'sni');
+const negotiatedVersions = (events) =>
+  seenValues(events, (e) => e.proto === 'TLS' && e.label.startsWith('ServerHello'), 'tls_version');
+const issuers = (events, only) =>
+  seenValues(events, (e) => e.proto === 'TLS' && e.fields.some((f) => f.name === 'cert_issuer'), 'cert_issuer').filter(
+    (name) => !only || name.includes(only)
+  );
 
 const NOT_KNOWN_HERE = 'MAC самого сервера (в этой сети его не знает никто)';
 
@@ -314,7 +324,7 @@ export const MISSIONS = [
         kind: 'text',
         text: 'Какой сайт открывает телефон? Имя видно открытым текстом в поле sni.',
         focus: { proto: 'TLS', text: 'ClientHello', field: 'sni' },
-        expected: (events) => clientHello(events) && field(clientHello(events), 'sni'),
+        expected: (events) => helloNames(events),
         hints: ['Откройте пакет ClientHello.', 'Поле sni.'],
         why: 'Даже при HTTPS наблюдатель знает, какие сайты вы посещаете (но не какие страницы и что на них).'
       },
@@ -322,7 +332,7 @@ export const MISSIONS = [
         kind: 'text',
         text: 'Какая версия TLS согласована? Посмотрите ServerHello.',
         focus: { proto: 'TLS', text: 'ServerHello', field: 'tls_version' },
-        expected: (events) => serverHello(events) && field(serverHello(events), 'tls_version'),
+        expected: (events) => negotiatedVersions(events),
         hints: ['Откройте пакет ServerHello.', 'Поле tls_version.'],
         why: 'Чем новее версия, тем меньше открытых данных и тем надёжнее шифры.'
       },
@@ -434,7 +444,7 @@ export const MISSIONS = [
         kind: 'text',
         text: 'Кто выдал сертификат этому сайту? Посмотрите поле cert_issuer.',
         focus: { proto: 'TLS', text: 'Certificate', field: 'cert_issuer' },
-        expected: (events) => certificate(events) && field(certificate(events), 'cert_issuer'),
+        expected: (events) => issuers(events),
         hints: ['Откройте пакет TLS Certificate.', 'Поле cert_issuer.'],
         why: 'Это «паспортный стол», подписавший паспорт сайта. Ваше устройство доверяет ему заранее.'
       },
@@ -451,7 +461,7 @@ export const MISSIONS = [
         kind: 'text',
         text: 'Кто теперь указан в cert_issuer?',
         focus: { proto: 'TLS', text: 'Certificate', field: 'cert_issuer' },
-        expected: (events) => certificate(events) && field(certificate(events), 'cert_issuer'),
+        expected: (events) => issuers(events, 'Lab CA'),
         hints: ['Откройте самый свежий пакет Certificate.', 'Поле cert_issuer изменилось.'],
         why: 'Сайт тот же, а «паспортный стол» другой: паспорт подписал наш учебный центр. Сертификат подменён.'
       },
