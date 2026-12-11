@@ -427,12 +427,31 @@ svg .cross {
   }
 
   .chips {
-    flex-wrap: wrap;
-    gap: 4px 8px;
-    max-width: 100%;
+    order: 1;
+    flex: 1 0 100%;
+    flex-wrap: nowrap;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
+  .chips > *,
+  .chip-wrap {
+    flex: none;
+  }
+
+  header .spacer {
+    display: none;
+  }
+
+  html,
   body {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  #app {
     display: flex;
     flex-direction: column;
     height: 100vh;
@@ -442,9 +461,10 @@ svg .cross {
 
   main {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 55fr) minmax(0, 45fr);
-    flex: 1;
+    grid-template-rows: minmax(0, 55fr) minmax(220px, 45fr);
+    flex: 1 1 0;
     height: auto;
+    min-height: 0;
   }
 
   .ladder {
