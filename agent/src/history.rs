@@ -1,0 +1,237 @@
+use crate::parse::Event;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use tokio::sync::broadcast::{self, Receiver, Sender};
+
+pub const RING_CAPACITY: usize = 600;
+pub const PINNED_CAPACITY: usize = 192;
+const BROADCAST_CAPACITY: usize = 1024;
+
+struct Entry {
+    seq: u64,
+    json: String,
+}
+
+#[derive(Default)]
+pub struct History {
+    next_seq: u64,
+    ring: VecDeque<Entry>,
+    pinned: HashMap<String, Entry>,
+}
+
+fn field<'a>(event: &'a Event, name: &str) -> Option<&'a str> {
+    event
+        .fields
+        .iter()
+        .find(|f| f.name == name)
+        .map(|f| f.value.as_str())
+}
+
+pub fn pin_key(event: &Event) -> Option<String> {
+    match event.proto {
+        "DHCP" if field(event, "message") == Some("ACK") => {
+            field(event, "client_mac").map(|mac| format!("dhcp:{mac}"))
+        }
+        "DNS"
+            if !event.dropped
+                && field(event, "rcode") == Some("0")
+                && field(event, "answer").is_some() =>
+        {
+            field(event, "qname").map(|name| format!("dns:{name}"))
+        }
+        _ => None,
+    }
+}
+
+impl History {
+    pub fn push(&mut self, pin: Option<String>, json: String) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        if let Some(key) = pin {
+            if self.pinned.len() >= PINNED_CAPACITY && !self.pinned.contains_key(&key) {
+                let oldest = self
+                    .pinned
+                    .iter()
+                    .min_by_key(|(_, e)| e.seq)
+                    .map(|(k, _)| k.clone());
+                if let Some(oldest) = oldest {
+                    self.pinned.remove(&oldest);
+                }
+            }
+            self.pinned.insert(
+                key,
+                Entry {
+                    seq,
+                    json: json.clone(),
+                },
+            );
+        }
+        if self.ring.len() >= RING_CAPACITY {
+            self.ring.pop_front();
+        }
+        self.ring.push_back(Entry { seq, json });
+    }
+
+    pub fn snapshot(&self) -> Vec<String> {
+        let first_in_ring = self.ring.front().map(|e| e.seq).unwrap_or(u64::MAX);
+        let mut evicted_pins: Vec<&Entry> = self
+            .pinned
+            .values()
+            .filter(|e| e.seq < first_in_ring)
+            .collect();
+        evicted_pins.sort_by_key(|e| e.seq);
+        evicted_pins
+            .into_iter()
+            .chain(self.ring.iter())
+            .map(|e| e.json.clone())
+            .collect()
+    }
+}
+
+#[derive(Clone)]
+pub struct Hub {
+    tx: Sender<String>,
+    history: Arc<Mutex<History>>,
+}
+
+impl Hub {
+    pub fn new() -> Self {
+        let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        Hub {
+            tx,
+            history: Arc::new(Mutex::new(History::default())),
+        }
+    }
+
+    pub fn publish(&self, event: &Event) {
+        let Ok(json) = serde_json::to_string(event) else {
+            return;
+        };
+        let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        history.push(pin_key(event), json.clone());
+        let _ = self.tx.send(json);
+    }
+
+    pub fn attach(&self) -> (Vec<String>, Receiver<String>) {
+        let history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        let rx = self.tx.subscribe();
+        (history.snapshot(), rx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::Field;
+
+    fn event(proto: &'static str, ts_ms: u64, fields: Vec<(&'static str, &str)>) -> Event {
+        Event {
+            ts_ms,
+            proto,
+            src: String::new(),
+            dst: String::new(),
+            label: String::new(),
+            fields: fields
+                .into_iter()
+                .map(|(name, value)| Field {
+                    name,
+                    value: value.to_string(),
+                })
+                .collect(),
+            dropped: false,
+            hex: String::new(),
+            layers: Vec::new(),
+        }
+    }
+
+    fn ts_of(json: &str) -> u64 {
+        serde_json::from_str::<serde_json::Value>(json).unwrap()["ts_ms"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn dhcp_ack(ts_ms: u64, mac: &str) -> Event {
+        event("DHCP", ts_ms, vec![("message", "ACK"), ("client_mac", mac)])
+    }
+
+    fn dns_answer(ts_ms: u64, name: &str) -> Event {
+        event(
+            "DNS",
+            ts_ms,
+            vec![("qname", name), ("rcode", "0"), ("answer", "A 1.1.1.1")],
+        )
+    }
+
+    #[test]
+    fn req_replay_001_late_client_receives_history_in_order() {
+        let hub = Hub::new();
+        for ts in 1..=5 {
+            hub.publish(&event("ARP", ts, vec![]));
+        }
+        let (history, _rx) = hub.attach();
+        let stamps: Vec<u64> = history.iter().map(|j| ts_of(j)).collect();
+        assert_eq!(stamps, vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn req_replay_002_history_is_bounded() {
+        let hub = Hub::new();
+        let total = RING_CAPACITY as u64 * 3;
+        for ts in 0..total {
+            hub.publish(&dns_answer(ts, &format!("h{ts}.example")));
+        }
+        let (history, _rx) = hub.attach();
+        assert!(history.len() <= RING_CAPACITY + PINNED_CAPACITY);
+        let stamps: Vec<u64> = history.iter().map(|j| ts_of(j)).collect();
+        assert!(stamps.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(*stamps.last().unwrap(), total - 1);
+    }
+
+    #[test]
+    fn req_replay_003_no_duplicates_between_history_and_live() {
+        let hub = Hub::new();
+        hub.publish(&event("ARP", 1, vec![]));
+        hub.publish(&event("ARP", 2, vec![]));
+        let (history, mut rx) = hub.attach();
+        hub.publish(&event("ARP", 3, vec![]));
+        hub.publish(&event("ARP", 4, vec![]));
+        let mut stamps: Vec<u64> = history.iter().map(|j| ts_of(j)).collect();
+        while let Ok(json) = rx.try_recv() {
+            stamps.push(ts_of(&json));
+        }
+        assert_eq!(stamps, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn req_replay_004_latest_dhcp_ack_survives_eviction() {
+        let hub = Hub::new();
+        hub.publish(&dhcp_ack(1, "aa:aa:aa:aa:aa:aa"));
+        hub.publish(&dhcp_ack(2, "aa:aa:aa:aa:aa:aa"));
+        for ts in 10..(10 + RING_CAPACITY as u64 * 2) {
+            hub.publish(&event("ARP", ts, vec![]));
+        }
+        let (history, _rx) = hub.attach();
+        assert_eq!(ts_of(&history[0]), 2);
+        assert_eq!(history.iter().filter(|j| j.contains("\"ACK\"")).count(), 1);
+    }
+
+    #[test]
+    fn req_replay_005_pinned_entries_are_bounded() {
+        let mut history = History::default();
+        for i in 0..(PINNED_CAPACITY * 3) {
+            history.push(Some(format!("k{i}")), format!("{{\"ts_ms\":{i}}}"));
+        }
+        assert!(history.pinned.len() <= PINNED_CAPACITY);
+        assert!(history.snapshot().len() <= RING_CAPACITY + PINNED_CAPACITY);
+    }
+
+    #[test]
+    fn req_replay_006_pin_key_only_for_ack_and_dns_answers() {
+        assert!(pin_key(&dhcp_ack(1, "m")).is_some());
+        let offer = event("DHCP", 1, vec![("message", "OFFER"), ("client_mac", "m")]);
+        assert!(pin_key(&offer).is_none());
+        let empty = event("DNS", 1, vec![("qname", "a"), ("rcode", "0")]);
+        assert!(pin_key(&empty).is_none());
+        assert!(pin_key(&dns_answer(1, "a")).is_some());
+    }
+}

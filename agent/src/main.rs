@@ -1,5 +1,6 @@
 mod capture;
 mod demo;
+mod history;
 mod lab;
 mod parse;
 
@@ -13,11 +14,12 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use history::Hub;
 use lab::{Backend, Chaos, LabState, SharedLab};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast::{self, Receiver, Sender, error::RecvError};
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 use tower_http::services::ServeDir;
 
 enum Source {
@@ -36,7 +38,7 @@ struct Config {
 
 #[derive(Clone)]
 struct AppState {
-    tx: Sender<String>,
+    hub: Hub,
     lab: SharedLab,
     backend: Backend,
 }
@@ -157,10 +159,16 @@ async fn ws_handler(
     if !same_origin(&headers) {
         return axum::http::StatusCode::FORBIDDEN.into_response();
     }
-    ws.on_upgrade(move |socket| serve_client(socket, state.tx.subscribe()))
+    ws.on_upgrade(move |socket| serve_client(socket, state.hub.attach()))
 }
 
-async fn serve_client(mut socket: WebSocket, mut rx: Receiver<String>) {
+async fn serve_client(mut socket: WebSocket, attached: (Vec<String>, Receiver<String>)) {
+    let (history, mut rx) = attached;
+    for json in history {
+        if socket.send(Message::text(json)).await.is_err() {
+            return;
+        }
+    }
     loop {
         match rx.recv().await {
             Ok(json) => {
@@ -177,27 +185,27 @@ async fn serve_client(mut socket: WebSocket, mut rx: Receiver<String>) {
 #[tokio::main]
 async fn main() {
     let config = parse_args();
-    let (tx, _) = broadcast::channel::<String>(1024);
+    let hub = Hub::new();
     let lab: SharedLab = Arc::new(Mutex::new(LabState::default()));
     let backend = match (&config.source, config.control) {
         (Source::Demo, _) => Backend::Simulated,
         (_, true) => Backend::LabCtl(config.lab_ctl.clone()),
         (_, false) => Backend::Disabled,
     };
-    let capture_tx = tx.clone();
+    let capture_hub = hub.clone();
     let capture_lab = lab.clone();
     std::thread::spawn(move || {
         let result = match config.source {
-            Source::Live(iface) => capture::run_live(capture_tx, &iface),
-            Source::Replay(path) => capture::run_replay(capture_tx, &path),
-            Source::Demo => capture::run_demo(capture_tx, capture_lab),
+            Source::Live(iface) => capture::run_live(capture_hub, &iface),
+            Source::Replay(path) => capture::run_replay(capture_hub, &path),
+            Source::Demo => capture::run_demo(capture_hub, capture_lab),
         };
         if let Err(err) = result {
             eprintln!("capture stopped: {err}");
             std::process::exit(1);
         }
     });
-    let state = AppState { tx, lab, backend };
+    let state = AppState { hub, lab, backend };
     let app = Router::new()
         .route("/ws", get(ws_handler))
         .route("/api/state", get(get_state))

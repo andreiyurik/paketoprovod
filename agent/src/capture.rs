@@ -1,4 +1,5 @@
 use crate::demo;
+use crate::history::Hub;
 use crate::lab::SharedLab;
 use crate::parse::{Event, Field, Parser};
 use std::ffi::CString;
@@ -7,7 +8,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::broadcast::Sender;
+
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -16,19 +17,17 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn send_event(tx: &Sender<String>, event: &Event) {
-    if let Ok(json) = serde_json::to_string(event) {
-        let _ = tx.send(json);
-    }
+fn send_event(hub: &Hub, event: &Event) {
+    hub.publish(event);
 }
 
-fn publish(tx: &Sender<String>, parser: &mut Parser, frame: &[u8], ts_ms: u64) {
+fn publish(hub: &Hub, parser: &mut Parser, frame: &[u8], ts_ms: u64) {
     if let Some(event) = parser.parse(frame, ts_ms) {
-        send_event(tx, &event);
+        send_event(hub, &event);
     }
 }
 
-pub fn run_live(tx: Sender<String>, iface: &str) -> io::Result<()> {
+pub fn run_live(hub: Hub, iface: &str) -> io::Result<()> {
     let name = CString::new(iface).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let ifindex = unsafe { libc::if_nametoindex(name.as_ptr()) };
     if ifindex == 0 {
@@ -69,11 +68,11 @@ pub fn run_live(tx: Sender<String>, iface: &str) -> io::Result<()> {
             }
             return Err(err);
         }
-        publish(&tx, &mut parser, &buf[..n as usize], now_ms());
+        publish(&hub, &mut parser, &buf[..n as usize], now_ms());
     }
 }
 
-pub fn run_replay(tx: Sender<String>, path: &Path) -> io::Result<()> {
+pub fn run_replay(hub: Hub, path: &Path) -> io::Result<()> {
     let mut file = File::open(path)?;
     let mut header = [0u8; 24];
     file.read_exact(&mut header)?;
@@ -107,7 +106,7 @@ pub fn run_replay(tx: Sender<String>, path: &Path) -> io::Result<()> {
             sleep(gap.min(Duration::from_secs(2)));
         }
         previous_us = Some(ts_us);
-        publish(&tx, &mut parser, &frame, now_ms());
+        publish(&hub, &mut parser, &frame, now_ms());
     }
 }
 
@@ -137,7 +136,7 @@ impl XorShift {
 const MAX_ATTEMPTS: u8 = 4;
 const RETRANSMIT_BASE_MS: u64 = 1000;
 
-pub fn run_demo(tx: Sender<String>, lab: SharedLab) -> io::Result<()> {
+pub fn run_demo(hub: Hub, lab: SharedLab) -> io::Result<()> {
     let mut rng = XorShift(now_ms() | 1);
     loop {
         let mut parser = Parser::default();
@@ -161,7 +160,7 @@ pub fn run_demo(tx: Sender<String>, lab: SharedLab) -> io::Result<()> {
                 }
                 let lost = chaos.loss > 0 && rng.percent() < chaos.loss;
                 shown.dropped = lost;
-                send_event(&tx, &shown);
+                send_event(&hub, &shown);
                 if !lost {
                     break;
                 }
