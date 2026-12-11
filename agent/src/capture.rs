@@ -1,14 +1,13 @@
 use crate::demo;
 use crate::history::Hub;
 use crate::lab::SharedLab;
-use crate::parse::{Event, Field, Parser};
+use crate::parse::{Field, Parser};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -17,13 +16,9 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn send_event(hub: &Hub, event: &Event) {
-    hub.publish(event);
-}
-
 fn publish(hub: &Hub, parser: &mut Parser, frame: &[u8], ts_ms: u64) {
     if let Some(event) = parser.parse(frame, ts_ms) {
-        send_event(hub, &event);
+        hub.publish(&event);
     }
 }
 
@@ -160,7 +155,7 @@ pub fn run_demo(hub: Hub, lab: SharedLab) -> io::Result<()> {
                 }
                 let lost = chaos.loss > 0 && rng.percent() < chaos.loss;
                 shown.dropped = lost;
-                send_event(&hub, &shown);
+                hub.publish(&shown);
                 if !lost {
                     break;
                 }

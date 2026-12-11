@@ -990,12 +990,10 @@ mod fuzz_tests {
     fn req_parse_fuzz_001_no_panic_on_arbitrary_bytes() {
         let mut rng = XorShift(0x9e3779b97f4a7c15);
         let mut parser = Parser::default();
-        let mut buffers = 0usize;
         for _ in 0..100_000 {
             let len = (rng.next() % 1600) as usize;
             let frame: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
             parser.parse(&frame, 0);
-            buffers += 1;
         }
         let samples: Vec<Vec<u8>> = [false, true]
             .into_iter()
@@ -1004,8 +1002,7 @@ mod fuzz_tests {
         for sample in &samples {
             for cut in 0..=sample.len() {
                 parser.parse(&sample[..cut], 0);
-                buffers += 1;
-            }
+                }
             for _ in 0..(120_000 / samples.len() + 1) {
                 let mut mutated = sample.clone();
                 let flips = 1 + rng.next() % 4;
@@ -1020,9 +1017,7 @@ mod fuzz_tests {
                     mutated.truncate(keep);
                 }
                 parser.parse(&mutated, 0);
-                buffers += 1;
-            }
+                }
         }
-        assert!(buffers >= 200_000);
     }
 }
