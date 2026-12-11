@@ -162,21 +162,21 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| serve_client(socket, state.hub.attach()))
 }
 
-async fn serve_client(mut socket: WebSocket, attached: (Vec<String>, Receiver<String>)) {
+async fn serve_client(mut socket: WebSocket, attached: (Vec<Arc<str>>, Receiver<Arc<str>>)) {
     let (history, mut rx) = attached;
     for json in history {
-        if socket.send(Message::text(json)).await.is_err() {
+        if socket.send(Message::text(json.to_string())).await.is_err() {
             return;
         }
     }
     loop {
         match rx.recv().await {
             Ok(json) => {
-                if socket.send(Message::text(json)).await.is_err() {
+                if socket.send(Message::text(json.to_string())).await.is_err() {
                     break;
                 }
             }
-            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Lagged(_)) => break,
             Err(RecvError::Closed) => break,
         }
     }

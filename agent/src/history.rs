@@ -4,19 +4,29 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast::{self, Receiver, Sender};
 
 pub const RING_CAPACITY: usize = 600;
-pub const PINNED_CAPACITY: usize = 192;
+pub const DHCP_PIN_CAPACITY: usize = 64;
+pub const DNS_PIN_CAPACITY: usize = 128;
 const BROADCAST_CAPACITY: usize = 1024;
+
+type Json = Arc<str>;
 
 struct Entry {
     seq: u64,
-    json: String,
+    json: Json,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PinClass {
+    Dhcp,
+    Dns,
 }
 
 #[derive(Default)]
 pub struct History {
     next_seq: u64,
     ring: VecDeque<Entry>,
-    pinned: HashMap<String, Entry>,
+    dhcp_pins: HashMap<String, Entry>,
+    dns_pins: HashMap<String, Entry>,
 }
 
 fn field<'a>(event: &'a Event, name: &str) -> Option<&'a str> {
@@ -27,44 +37,48 @@ fn field<'a>(event: &'a Event, name: &str) -> Option<&'a str> {
         .map(|f| f.value.as_str())
 }
 
-pub fn pin_key(event: &Event) -> Option<String> {
+pub fn pin_key(event: &Event) -> Option<(PinClass, String)> {
     match event.proto {
         "DHCP" if field(event, "message") == Some("ACK") => {
-            field(event, "client_mac").map(|mac| format!("dhcp:{mac}"))
+            field(event, "client_mac").map(|mac| (PinClass::Dhcp, mac.to_string()))
         }
         "DNS"
             if !event.dropped
                 && field(event, "rcode") == Some("0")
                 && field(event, "answer").is_some() =>
         {
-            field(event, "qname").map(|name| format!("dns:{name}"))
+            field(event, "qname").map(|name| (PinClass::Dns, name.to_string()))
         }
         _ => None,
     }
 }
 
+fn pin_into(pins: &mut HashMap<String, Entry>, capacity: usize, key: String, entry: Entry) {
+    if pins.len() >= capacity && !pins.contains_key(&key) {
+        let oldest = pins
+            .iter()
+            .min_by_key(|(_, e)| e.seq)
+            .map(|(k, _)| k.clone());
+        if let Some(oldest) = oldest {
+            pins.remove(&oldest);
+        }
+    }
+    pins.insert(key, entry);
+}
+
 impl History {
-    pub fn push(&mut self, pin: Option<String>, json: String) {
+    pub fn push(&mut self, pin: Option<(PinClass, String)>, json: Json) {
         let seq = self.next_seq;
         self.next_seq += 1;
-        if let Some(key) = pin {
-            if self.pinned.len() >= PINNED_CAPACITY && !self.pinned.contains_key(&key) {
-                let oldest = self
-                    .pinned
-                    .iter()
-                    .min_by_key(|(_, e)| e.seq)
-                    .map(|(k, _)| k.clone());
-                if let Some(oldest) = oldest {
-                    self.pinned.remove(&oldest);
-                }
+        if let Some((class, key)) = pin {
+            let entry = Entry {
+                seq,
+                json: json.clone(),
+            };
+            match class {
+                PinClass::Dhcp => pin_into(&mut self.dhcp_pins, DHCP_PIN_CAPACITY, key, entry),
+                PinClass::Dns => pin_into(&mut self.dns_pins, DNS_PIN_CAPACITY, key, entry),
             }
-            self.pinned.insert(
-                key,
-                Entry {
-                    seq,
-                    json: json.clone(),
-                },
-            );
         }
         if self.ring.len() >= RING_CAPACITY {
             self.ring.pop_front();
@@ -72,11 +86,12 @@ impl History {
         self.ring.push_back(Entry { seq, json });
     }
 
-    pub fn snapshot(&self) -> Vec<String> {
+    pub fn snapshot(&self) -> Vec<Json> {
         let first_in_ring = self.ring.front().map(|e| e.seq).unwrap_or(u64::MAX);
         let mut evicted_pins: Vec<&Entry> = self
-            .pinned
+            .dhcp_pins
             .values()
+            .chain(self.dns_pins.values())
             .filter(|e| e.seq < first_in_ring)
             .collect();
         evicted_pins.sort_by_key(|e| e.seq);
@@ -90,7 +105,7 @@ impl History {
 
 #[derive(Clone)]
 pub struct Hub {
-    tx: Sender<String>,
+    tx: Sender<Json>,
     history: Arc<Mutex<History>>,
 }
 
@@ -104,15 +119,16 @@ impl Hub {
     }
 
     pub fn publish(&self, event: &Event) {
-        let Ok(json) = serde_json::to_string(event) else {
+        let Ok(text) = serde_json::to_string(event) else {
             return;
         };
+        let json: Json = Arc::from(text);
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         history.push(pin_key(event), json.clone());
         let _ = self.tx.send(json);
     }
 
-    pub fn attach(&self) -> (Vec<String>, Receiver<String>) {
+    pub fn attach(&self) -> (Vec<Json>, Receiver<Json>) {
         let history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         let rx = self.tx.subscribe();
         (history.snapshot(), rx)
@@ -181,7 +197,7 @@ mod tests {
             hub.publish(&dns_answer(ts, &format!("h{ts}.example")));
         }
         let (history, _rx) = hub.attach();
-        assert!(history.len() <= RING_CAPACITY + PINNED_CAPACITY);
+        assert!(history.len() <= RING_CAPACITY + DHCP_PIN_CAPACITY + DNS_PIN_CAPACITY);
         let stamps: Vec<u64> = history.iter().map(|j| ts_of(j)).collect();
         assert!(stamps.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(*stamps.last().unwrap(), total - 1);
@@ -218,11 +234,25 @@ mod tests {
     #[test]
     fn req_replay_005_pinned_entries_are_bounded() {
         let mut history = History::default();
-        for i in 0..(PINNED_CAPACITY * 3) {
-            history.push(Some(format!("k{i}")), format!("{{\"ts_ms\":{i}}}"));
+        for i in 0..(DNS_PIN_CAPACITY * 3) {
+            let json: Json = Arc::from(format!("{{\"ts_ms\":{i}}}"));
+            history.push(Some((PinClass::Dns, format!("k{i}"))), json.clone());
+            history.push(Some((PinClass::Dhcp, format!("m{i}"))), json);
         }
-        assert!(history.pinned.len() <= PINNED_CAPACITY);
-        assert!(history.snapshot().len() <= RING_CAPACITY + PINNED_CAPACITY);
+        assert!(history.dns_pins.len() <= DNS_PIN_CAPACITY);
+        assert!(history.dhcp_pins.len() <= DHCP_PIN_CAPACITY);
+    }
+
+    #[test]
+    fn req_replay_007_dns_flood_does_not_evict_dhcp_pins() {
+        let hub = Hub::new();
+        hub.publish(&dhcp_ack(1, "aa:aa:aa:aa:aa:aa"));
+        for ts in 10..(10 + RING_CAPACITY as u64 * 2) {
+            hub.publish(&dns_answer(ts, &format!("flood{ts}.example")));
+        }
+        let (history, _rx) = hub.attach();
+        assert_eq!(ts_of(&history[0]), 1);
+        assert!(history[0].contains("\"ACK\""));
     }
 
     #[test]
