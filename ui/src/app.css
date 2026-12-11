@@ -742,13 +742,22 @@ input[type='text'] {
 .hex {
   font-family: ui-monospace, monospace;
   font-size: 11px;
-  overflow-x: auto;
+}
+
+.hex[hidden] {
+  display: none;
+}
+
+.hex-scroll {
+  max-height: 220px;
+  overflow-y: auto;
 }
 
 .hex-row {
-  display: flex;
-  gap: 10px;
-  white-space: nowrap;
+  display: grid;
+  grid-template-columns: 4ch calc(var(--size) * 3ch) calc(var(--size) * 1ch);
+  column-gap: 1ch;
+  white-space: pre;
   line-height: 1.7;
 }
 
@@ -757,17 +766,19 @@ input[type='text'] {
 }
 
 .hex-bytes {
-  display: inline-flex;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(var(--size), 3ch);
 }
 
 .hex .b,
 .hex .ascii span {
   color: var(--lc, var(--muted));
+  display: inline-block;
 }
 
 .hex .ascii {
-  letter-spacing: 1px;
+  display: grid;
+  grid-template-columns: repeat(var(--size), 1ch);
 }
 
 .hex .dim {
@@ -775,8 +786,23 @@ input[type='text'] {
 }
 
 .hex .on {
-  font-weight: 700;
-  text-decoration: underline;
+  background: color-mix(in srgb, var(--lc) 30%, transparent);
+  outline: 1px solid var(--lc);
+}
+
+.bytes-toggle,
+.follow-toggle {
+  font-size: 12px;
+  margin: 4px 0;
+}
+
+.follow-toggle[aria-pressed='true'] {
+  border-color: var(--text);
+}
+
+.pin-note {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .more {

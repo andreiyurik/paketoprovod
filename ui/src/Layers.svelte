@@ -1,5 +1,7 @@
 <script>
   import Help from './Help.svelte';
+  import { settings } from './settings.svelte.js';
+  import { rowSizeFor, buildRows, byteCounts, bytesNote } from './hex.js';
 
   let { event } = $props();
 
@@ -16,19 +18,18 @@
   };
 
   let active = $state(-1);
+  let hexWidth = $state(0);
 
-  const bytes = $derived(event.hex.match(/../g) ?? []);
-  const layerAt = (index) => event.layers.findIndex((l) => index >= l.start && index < l.end);
-  const rows = $derived(
-    Array.from({ length: Math.ceil(bytes.length / 16) }, (_, row) =>
-      bytes.slice(row * 16, row * 16 + 16).map((hex, col) => {
-        const index = row * 16 + col;
-        const code = parseInt(hex, 16);
-        return { hex, layer: layerAt(index), ch: code >= 32 && code < 127 ? String.fromCharCode(code) : '·' };
-      })
-    )
-  );
-  const truncated = $derived(event.layers.length > 0 && event.layers.at(-1).end > bytes.length);
+  $effect(() => {
+    event.id;
+    active = -1;
+  });
+
+  const open = $derived(settings.bytesOpen ?? settings.level === 'detailed');
+  const size = $derived(rowSizeFor(hexWidth));
+  const rows = $derived(buildRows(event.hex, event.layers, size));
+  const counts = $derived(byteCounts(event.hex, event.layers));
+  const toggleBytes = () => (settings.bytesOpen = !open);
 </script>
 
 <h3>Слои: конверты друг в друге</h3>
@@ -59,19 +60,22 @@
 </div>
 
 <h3>Байты, как они лежат в проводе</h3>
-<div class="hex" aria-label="Шестнадцатеричный дамп пакета">
-  {#each rows as row, r}
-    <div class="hex-row">
-      <span class="offset">{(r * 16).toString(16).padStart(4, '0')}</span>
-      <span class="hex-bytes">
-        {#each row as b}
-          <span class="b l{b.layer % 6}" class:dim={active !== -1 && active !== b.layer} class:on={active === b.layer}>{b.hex}</span>
-        {/each}
-      </span>
-      <span class="ascii">
-        {#each row as b}<span class="l{b.layer % 6}" class:dim={active !== -1 && active !== b.layer}>{b.ch}</span>{/each}
-      </span>
-    </div>
-  {/each}
-  {#if truncated}<p class="more">… показаны первые 256 байт</p>{/if}
+<button class="bytes-toggle" aria-expanded={open} onclick={toggleBytes}>{open ? 'Скрыть байты' : 'Показать байты'}</button>
+<div class="hex" hidden={!open} bind:clientWidth={hexWidth} aria-label="Шестнадцатеричный дамп пакета" style="--size:{size}">
+  <div class="hex-scroll">
+    {#each rows as row}
+      <div class="hex-row">
+        <span class="offset">{row.offset}</span>
+        <span class="hex-bytes">
+          {#each row.cells as b}
+            <span class="b l{b.layer % 6}" class:dim={active !== -1 && active !== b.layer} class:on={active === b.layer}>{b.hex}</span>
+          {/each}
+        </span>
+        <span class="ascii">
+          {#each row.cells as b}<span class="l{b.layer % 6}" class:dim={active !== -1 && active !== b.layer} class:on={active === b.layer}>{b.ch}</span>{/each}
+        </span>
+      </div>
+    {/each}
+  </div>
+  <p class="more">{bytesNote(counts)}</p>
 </div>
