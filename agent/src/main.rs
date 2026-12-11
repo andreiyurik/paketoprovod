@@ -11,7 +11,7 @@ mod reassembly_tests;
 use axum::{
     Json, Router,
     extract::{
-        State,
+        FromRequest, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::StatusCode,
@@ -19,8 +19,8 @@ use axum::{
     routing::{get, post},
 };
 use history::Hub;
-use lab::{Backend, Chaos, LabState, SharedLab};
-use serde::{Deserialize, Serialize};
+use lab::{Backend, Chaos, LabError, LabState, SharedLab};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -54,6 +54,24 @@ struct Snapshot {
     chaos: Chaos,
     simulated: bool,
     control: bool,
+    proxy: String,
+    degraded: bool,
+}
+
+struct ApiJson<T>(T);
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
+    type Rejection = (StatusCode, Json<serde_json::Value>);
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(request, state).await {
+            Ok(Json(value)) => Ok(ApiJson(value)),
+            Err(rejection) => Err((
+                rejection.status(),
+                Json(serde_json::json!({ "error": rejection.body_text() })),
+            )),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -116,24 +134,33 @@ fn snapshot(state: &AppState) -> Snapshot {
         chaos: lab.chaos,
         simulated: state.backend.is_simulated(),
         control: state.backend.is_enabled(),
+        degraded: lab.mode == "mitm" && lab.proxy == "down",
+        proxy: lab.proxy.clone(),
     }
 }
 
-fn respond(state: &AppState, result: Result<(), String>) -> (StatusCode, Json<serde_json::Value>) {
+fn respond(state: &AppState, result: Result<(), LabError>) -> (StatusCode, Json<serde_json::Value>) {
     match result {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!(snapshot(state)))),
-        Err(message) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": message })),
+        Err(err) => (
+            if err.is_failure() {
+                StatusCode::BAD_GATEWAY
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            Json(serde_json::json!({ "error": err.message() })),
         ),
     }
 }
 
 async fn get_state(State(state): State<AppState>) -> impl IntoResponse {
+    let backend = state.backend.clone();
+    let lab = state.lab.clone();
+    let _ = tokio::task::spawn_blocking(move || backend.refresh_health(&lab)).await;
     Json(snapshot(&state))
 }
 
-async fn post_chaos(State(state): State<AppState>, Json(chaos): Json<Chaos>) -> impl IntoResponse {
+async fn post_chaos(State(state): State<AppState>, ApiJson(chaos): ApiJson<Chaos>) -> impl IntoResponse {
     let result = state.backend.set_chaos(&state.lab, chaos);
     respond(&state, result)
 }
@@ -145,7 +172,7 @@ async fn post_chaos_off(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn post_mode(
     State(state): State<AppState>,
-    Json(request): Json<ModeRequest>,
+    ApiJson(request): ApiJson<ModeRequest>,
 ) -> impl IntoResponse {
     let result = state.backend.set_mode(&state.lab, &request.mode, request.confirm);
     respond(&state, result)
@@ -230,15 +257,17 @@ async fn main() {
             std::process::exit(1);
         }
     });
+    let adopt_backend = backend.clone();
+    let adopt_lab = lab.clone();
+    let adopted = tokio::task::spawn_blocking(move || adopt_backend.adopt_state(&adopt_lab))
+        .await
+        .unwrap();
+    if let Err(err) = adopted {
+        eprintln!("cannot establish lab state: {err}");
+        std::process::exit(1);
+    }
     let state = AppState { hub, lab, backend };
-    let app = Router::new()
-        .route("/ws", get(ws_handler))
-        .route("/api/state", get(get_state))
-        .route("/api/chaos", post(post_chaos))
-        .route("/api/chaos/off", post(post_chaos_off))
-        .route("/api/mode", post(post_mode))
-        .fallback_service(ServeDir::new(config.ui_dir))
-        .with_state(state);
+    let app = router(state, config.ui_dir);
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .unwrap_or_else(|err| {
@@ -247,6 +276,17 @@ async fn main() {
         });
     println!("paketod listening on http://{}", config.listen);
     axum::serve(listener, app).await.unwrap();
+}
+
+fn router(state: AppState, ui_dir: PathBuf) -> Router {
+    Router::new()
+        .route("/ws", get(ws_handler))
+        .route("/api/state", get(get_state))
+        .route("/api/chaos", post(post_chaos))
+        .route("/api/chaos/off", post(post_chaos_off))
+        .route("/api/mode", post(post_mode))
+        .fallback_service(ServeDir::new(ui_dir))
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -259,5 +299,101 @@ mod tests {
         assert!(config.portal.is_none());
         let config = parse_args_from(["--demo", "--portal", "10.77.0.1:8080"].map(String::from).into_iter());
         assert_eq!(config.portal.as_deref(), Some("10.77.0.1:8080"));
+    }
+
+    fn serve(backend: Backend) -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = AppState {
+            hub: Hub::new(),
+            lab: Arc::new(Mutex::new(LabState::default())),
+            backend,
+        };
+        let app = router(state, PathBuf::from("."));
+        std::thread::spawn(move || {
+            tokio::runtime::Runtime::new().unwrap().block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                axum::serve(listener, app).await.unwrap();
+            });
+        });
+        addr
+    }
+
+    fn http(addr: std::net::SocketAddr, method: &str, path: &str, content_type: &str, body: &str) -> (u16, String) {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let status = response.split(' ').nth(1).unwrap().parse().unwrap();
+        let body = response.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        (status, body)
+    }
+
+    fn json_error(body: &str) -> bool {
+        let body = body.trim_start_matches(|c: char| c.is_ascii_hexdigit() || c.is_whitespace());
+        serde_json::from_str::<serde_json::Value>(body.trim_end_matches(|c: char| c == '0' || c.is_whitespace()))
+            .is_ok_and(|v| v["error"].is_string())
+    }
+
+    #[test]
+    fn req_lab_014_malformed_bodies_give_json_errors() {
+        let addr = serve(Backend::Simulated);
+        for (path, content_type, body) in [
+            ("/api/mode", "application/json", "{not json"),
+            ("/api/mode", "application/json", "{\"mode\": 5}"),
+            ("/api/mode", "application/json", "{}"),
+            ("/api/mode", "text/plain", "{\"mode\":\"passive\"}"),
+            ("/api/chaos", "application/json", "{\"delay\": \"x\", \"jitter\": 0, \"loss\": 0}"),
+        ] {
+            let (status, text) = http(addr, "POST", path, content_type, body);
+            assert!((400..500).contains(&status), "{path} {body}: {status}");
+            assert!(json_error(&text), "{path} {body}: {text}");
+        }
+    }
+
+    #[test]
+    fn req_lab_015_failed_mitm_returns_json_error_and_state_stays_passive() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("paketod-api-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lab-ctl");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\ncase \"$1\" in mitm) echo 'proxy is not accepting connections' >&2; exit 1;; *) printf 'mode=passive\\nproxy=none\\nnetem=none\\n';; esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let addr = serve(Backend::LabCtl(path.to_string_lossy().to_string()));
+        let (status, text) = http(addr, "POST", "/api/mode", "application/json", "{\"mode\":\"mitm\",\"confirm\":true}");
+        assert_eq!(status, 502);
+        assert!(text.contains("proxy is not accepting connections"), "{text}");
+        let (status, text) = http(addr, "GET", "/api/state", "application/json", "");
+        assert_eq!(status, 200);
+        assert!(text.contains("\"mode\":\"passive\""), "{text}");
+    }
+
+    #[test]
+    fn req_lab_016_degraded_proxy_is_visible_in_api_state() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("paketod-deg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lab-ctl");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\ncase \"$1\" in status) printf 'mode=mitm\\nproxy=down\\nnetem=none\\n';; esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let addr = serve(Backend::LabCtl(path.to_string_lossy().to_string()));
+        http(addr, "POST", "/api/mode", "application/json", "{\"mode\":\"mitm\",\"confirm\":true}");
+        let (_, text) = http(addr, "GET", "/api/state", "application/json", "");
+        assert!(text.contains("\"degraded\":true"), "{text}");
+        assert!(text.contains("\"proxy\":\"down\""), "{text}");
     }
 }

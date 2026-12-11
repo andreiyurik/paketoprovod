@@ -10,3 +10,8 @@ start_service() {
     procd_set_param stderr 1
     procd_close_instance
 }
+
+stop_service() {
+    [ -x /usr/bin/lab-ctl ] || return 0
+    /usr/bin/lab-ctl stop >/dev/null 2>&1 || true
+}

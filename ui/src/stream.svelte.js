@@ -20,7 +20,7 @@ export function createStream() {
     pinned: [],
     connected: false,
     paused: false,
-    lab: { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 }, simulated: false, control: false },
+    lab: { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 }, simulated: false, control: false, proxy: 'none', degraded: false },
     error: ''
   });
   const pins = createPins();
@@ -67,6 +67,10 @@ export function createStream() {
 
   connect();
 
+  const healthTimer = setInterval(() => {
+    if (state.lab.mode === 'mitm') refreshLab();
+  }, 5000);
+
   return {
     state,
     clear: () => {
@@ -78,6 +82,7 @@ export function createStream() {
     setMode: (mode, confirm = false) => apply('/api/mode', { mode, confirm }),
     close: () => {
       clearTimeout(timer);
+      clearInterval(healthTimer);
       socket?.close();
     }
   };
