@@ -1,7 +1,12 @@
-export const WIDE_ROW_MIN_WIDTH = 480;
+export const ROW_SIZES = [16, 8, 4];
+export const SCROLLBAR_ROOM_PX = 16;
 
-export function rowSizeFor(width) {
-  return width >= WIDE_ROW_MIN_WIDTH ? 16 : 8;
+export const rowWidthCh = (size) => 4 * size + 6;
+
+export function rowSizeFor(widthPx, chPx) {
+  if (!(widthPx > 0) || !(chPx > 0)) return 0;
+  const room = widthPx - SCROLLBAR_ROOM_PX;
+  return ROW_SIZES.find((size) => rowWidthCh(size) * chPx <= room) ?? ROW_SIZES.at(-1);
 }
 
 export function buildRows(hex, layers, size) {
