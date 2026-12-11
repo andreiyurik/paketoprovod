@@ -35,9 +35,12 @@ const formValue = (event, name) => {
 const clientHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ClientHello'));
 const certificate = (events) => findLast(events, (e) => e.proto === 'TLS' && e.fields.some((f) => f.name === 'cert_issuer'));
 const RETRANSMIT_WINDOW_MS = 15000;
+const RECENT_WINDOW_MS = 30000;
 const retransmitted = (events) => {
   const lastSeen = new Map();
+  const newest = events.length ? events[events.length - 1].ts_ms : 0;
   return events.some((e) => {
+    if (newest - e.ts_ms > RECENT_WINDOW_MS) return false;
     if (e.dropped || field(e, 'attempt')) return true;
     if (e.proto !== 'TCP' || field(e, 'flags') !== 'SYN') return false;
     const key = `${e.src}:${field(e, 'src_port')}:${field(e, 'seq')}`;
@@ -386,7 +389,7 @@ export const MISSIONS = [
         kind: 'observe',
         text: 'Подождите: на диаграмме должны появиться потерянные пакеты (красный пунктир) и повторные отправки.',
         focus: null,
-        done: (events) => retransmitted(events)
+        done: (events, lab) => !!lab && lab.chaos.loss >= 5 && retransmitted(events)
       },
       {
         kind: 'choice',
@@ -452,9 +455,9 @@ export const MISSIONS = [
         kind: 'observe',
         text: 'Вкладка «Лаборатория»: включите режим «Расшифровка» (только для своего устройства!) и дождитесь нового сертификата.',
         focus: { proto: 'TLS', text: 'Certificate' },
-        done: (events) => {
+        done: (events, lab) => {
           const cert = certificate(events);
-          return !!cert && field(cert, 'cert_issuer').includes('Lab CA');
+          return !!lab && lab.mode === 'mitm' && !!cert && field(cert, 'cert_issuer').includes('Lab CA');
         }
       },
       {
