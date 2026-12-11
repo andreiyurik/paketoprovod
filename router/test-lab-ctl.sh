@@ -34,9 +34,18 @@ fake() {
 
 fake nft 'echo "nft $*" >> "$CALLS"
 case "$1 $2" in
-    "list table") [ -f "$NFT_STATE" ] && exit 0 || exit 1 ;;
+    "list table") [ -f "$NFT_STATE" ] && { cat "$NFT_STATE"; exit 0; } || exit 1 ;;
+    "delete table") rm -f "$NFT_STATE"; exit 0 ;;
+esac
+if [ "$1" = add ]; then
+    count="$(cat "$NFT_COUNT" 2>/dev/null || echo 0)"
+    count=$((count + 1))
+    echo "$count" > "$NFT_COUNT"
+    if [ "${NFT_FAIL_AT:-0}" -eq "$count" ]; then echo "Error: injected nft failure" >&2; exit 1; fi
+fi
+case "$1 $2" in
     "add table") : > "$NFT_STATE" ;;
-    "delete table") rm -f "$NFT_STATE" ;;
+    "add rule") echo "$*" >> "$NFT_STATE" ;;
 esac
 exit 0'
 fake tc 'echo "tc $*" >> "$CALLS"
@@ -45,15 +54,16 @@ if [ "$1 $2" = "qdisc add" ]; then echo "qdisc netem 8001: root refid 1: limit 1
 if [ "$1 $2" = "qdisc del" ]; then rm -f "$TC_STATE"; fi
 exit 0'
 fake uci 'echo "uci $*" >> "$CALLS"; case "$*" in *" get "*) exit 1 ;; esac; exit 0'
-fake tcpdump 'echo "tcpdump $*" >> "$CALLS"; exec sleep 300'
+fake tcpdump 'echo "tcpdump $*" >> "$CALLS"; sleep 300 & trap "kill $!; exit 0" TERM; wait'
 fake logread 'exit 0'
 fake nc 'echo "nc $*" >> "$CALLS"; [ -f "$NC_OPEN" ]'
 
-export CALLS="$calls" NFT_STATE="$work/nft.state" TC_STATE="$work/tc.state" NC_OPEN="$work/nc.open"
+real_nc="$(command -v nc || true)"
+export CALLS="$calls" NFT_COUNT="$work/nft.count" NFT_STATE="$work/nft.state" TC_STATE="$work/tc.state" NC_OPEN="$work/nc.open"
 export LAB_ROOT="$root" LAB_PROXY_WAIT_SECONDS=2
 export PATH="$bin:$PATH"
 
-port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+port=$((20000 + $$ % 30000))
 export LAB_PROXY_PORT="$port"
 
 lab() { sh "$here/lab-ctl" "$@"; }
@@ -61,7 +71,12 @@ nft_adds() { grep -c '^nft add rule' "$calls"; }
 kv() { sh "$here/lab-ctl" status --kv; }
 kv_has() { kv | grep -qx "$1"; }
 
-printf '#!/bin/sh\nexec python3 -c '"'"'import socket,time\ns=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind(("0.0.0.0",%s)); s.listen(5); time.sleep(300)'"'"'\n' "$port" > "$work/good"
+cat > "$work/good" <<GOOD
+#!/bin/sh
+$real_nc -l -p $port >/dev/null 2>&1 &
+trap 'kill \$!; exit 0' TERM
+wait
+GOOD
 chmod +x "$work/good"
 printf '#!/bin/sh\nexit 0\n' > "$root/bin/PolarProxy"
 chmod +x "$root/bin/PolarProxy"
@@ -80,17 +95,30 @@ lab mitm 2> "$work/err2" > /dev/null
 check "mitm without PolarProxy binary is refused" [ $? -ne 0 ]
 check "missing binary reason is reported" grep -q 'not found' "$work/err2"
 
-cp "$work/good" "$root/bin/PolarProxy"
-: > "$calls"
-lab mitm > /dev/null 2>&1
-check "mitm with a listening local proxy succeeds" [ $? -eq 0 ]
-check "mitm with a listening local proxy installs nft rules" [ "$(nft_adds)" -ge 2 ]
-check "state reports mitm" kv_has mode=mitm
-check "state reports a healthy proxy" kv_has proxy=ok
-kill "$(cat "$root/run/polarproxy.pid")"
-sleep 1
-check "state reports a dead proxy as down" kv_has proxy=down
+if [ -n "$real_nc" ]; then
+    cp "$work/good" "$root/bin/PolarProxy"
+    : > "$calls"
+    lab mitm > /dev/null 2>&1
+    check "mitm with a listening local proxy succeeds" [ $? -eq 0 ]
+    check "mitm with a listening local proxy installs nft rules" [ "$(nft_adds)" -ge 2 ]
+    check "state reports mitm" kv_has mode=mitm
+    check "state reports a healthy proxy" kv_has proxy=ok
+    kill "$(cat "$root/run/polarproxy.pid")"
+    sleep 1
+    check "state reports a dead proxy as down" kv_has proxy=down
+    lab stop > /dev/null 2>&1
+else
+    echo "SKIP local listening proxy cases: no nc available for a listener"
+fi
+
+sleep 300 &
+stranger=$!
+echo "$stranger" > "$root/run/tcpdump.pid"
+echo "$stranger" > "$root/run/polarproxy.pid"
 lab stop > /dev/null 2>&1
+check "stale pid file pointing at an unrelated process does not kill it" kill -0 "$stranger"
+check "stale pid file is removed" [ ! -f "$root/run/tcpdump.pid" ]
+kill "$stranger" 2>/dev/null
 
 printf '203.0.113.9\n' > "$root/proxy_host"
 rm -f "$NC_OPEN"
@@ -109,7 +137,42 @@ check "remote mitm installs a dnat rule" grep -q 'dnat ip to 203.0.113.9' "$call
 check "remote proxy reported healthy" kv_has proxy=ok
 rm -f "$NC_OPEN"
 check "remote proxy going away is reported down" kv_has proxy=down
+lab stop > /dev/null 2>&1
+
+for fail_at in 1 3 5; do
+    : > "$NC_OPEN"
+    rm -f "$NFT_COUNT"
+    : > "$calls"
+    env NFT_FAIL_AT="$fail_at" sh "$here/lab-ctl" mitm > /dev/null 2> "$work/err4"
+    check "nft failing at call $fail_at makes mitm exit non-zero" [ $? -ne 0 ]
+    check "nft failing at call $fail_at leaves no table" [ ! -f "$NFT_STATE" ]
+    check "nft failing at call $fail_at leaves state passive" kv_has mode=passive
+    check "nft failing at call $fail_at starts no capture" sh -c "! grep -q '^tcpdump' '$calls'"
+    check "nft failing at call $fail_at gives a reason" [ -s "$work/err4" ]
+done
+rm -f "$NFT_COUNT"
+
+printf '127.0.0.1\n' > "$root/proxy_host"
+: > "$NC_OPEN"
+lab mitm > /dev/null 2>&1
+check "loopback proxy_host is refused" [ $? -ne 0 ]
+printf '203.0.113.9\n' > "$root/proxy_host"
+lab mitm > /dev/null 2>&1
+printf 'not-an-ip\n' > "$root/proxy_host"
+check "invalid proxy_host reports the proxy as down" kv_has proxy=down
+printf '203.0.113.9\n' > "$root/proxy_host"
+lab stop > /dev/null 2>&1
 rm -f "$root/proxy_host"
+
+for sample in "delay 1s 10ms loss 5%:1000:10:5" "delay 1.5s 200us loss 5.5%:1500:0:6" "delay 250us loss 0.4%:0:0:0" "delay 100ms  10ms:100:10:0"; do
+    line="${sample%%:*}"
+    rest="${sample#*:}"
+    echo "qdisc netem 8001: root refid 1: limit 1000 $line" > "$TC_STATE"
+    check "netem line '$line' parses to $rest" sh -c "[ \"\$(sh '$here/lab-ctl' status --kv | sed -n 's/^delay=//p;s/^jitter=//p;s/^loss=//p' | tr '\\n' ':')\" = '$rest:' ]"
+done
+echo "qdisc netem 8001: root refid 1: limit 1000 duplicate 5%" > "$TC_STATE"
+check "unrecognised netem line is reported as unparsed" kv_has netem=unparsed
+rm -f "$TC_STATE"
 
 lab chaos 100 10 5 > /dev/null 2>&1
 check "state reports netem delay" kv_has delay=100

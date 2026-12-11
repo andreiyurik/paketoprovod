@@ -56,6 +56,8 @@ struct Snapshot {
     control: bool,
     proxy: String,
     degraded: bool,
+    chaos_unknown: bool,
+    control_error: Option<String>,
 }
 
 struct ApiJson<T>(T);
@@ -133,8 +135,10 @@ fn snapshot(state: &AppState) -> Snapshot {
         mode: lab.mode.clone(),
         chaos: lab.chaos,
         simulated: state.backend.is_simulated(),
-        control: state.backend.is_enabled(),
-        degraded: lab.mode == "mitm" && lab.proxy == "down",
+        control: state.backend.is_enabled() && lab.control_error.is_none(),
+        degraded: lab.mode == "mitm" && matches!(lab.proxy.as_str(), "down" | "unknown"),
+        chaos_unknown: lab.chaos_unknown,
+        control_error: lab.control_error.clone(),
         proxy: lab.proxy.clone(),
     }
 }
@@ -153,6 +157,14 @@ fn respond(state: &AppState, result: Result<(), LabError>) -> (StatusCode, Json<
     }
 }
 
+async fn blocking(
+    task: impl FnOnce() -> Result<(), LabError> + Send + 'static,
+) -> Result<(), LabError> {
+    tokio::task::spawn_blocking(task)
+        .await
+        .unwrap_or_else(|err| Err(LabError::Failed(format!("lab task failed: {err}"))))
+}
+
 async fn get_state(State(state): State<AppState>) -> impl IntoResponse {
     let backend = state.backend.clone();
     let lab = state.lab.clone();
@@ -161,12 +173,14 @@ async fn get_state(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 async fn post_chaos(State(state): State<AppState>, ApiJson(chaos): ApiJson<Chaos>) -> impl IntoResponse {
-    let result = state.backend.set_chaos(&state.lab, chaos);
+    let (backend, lab) = (state.backend.clone(), state.lab.clone());
+    let result = blocking(move || backend.set_chaos(&lab, chaos)).await;
     respond(&state, result)
 }
 
 async fn post_chaos_off(State(state): State<AppState>) -> impl IntoResponse {
-    let result = state.backend.clear_chaos(&state.lab);
+    let (backend, lab) = (state.backend.clone(), state.lab.clone());
+    let result = blocking(move || backend.clear_chaos(&lab)).await;
     respond(&state, result)
 }
 
@@ -174,7 +188,8 @@ async fn post_mode(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<ModeRequest>,
 ) -> impl IntoResponse {
-    let result = state.backend.set_mode(&state.lab, &request.mode, request.confirm);
+    let (backend, lab) = (state.backend.clone(), state.lab.clone());
+    let result = blocking(move || backend.set_mode(&lab, &request.mode, request.confirm)).await;
     respond(&state, result)
 }
 
@@ -259,13 +274,7 @@ async fn main() {
     });
     let adopt_backend = backend.clone();
     let adopt_lab = lab.clone();
-    let adopted = tokio::task::spawn_blocking(move || adopt_backend.adopt_state(&adopt_lab))
-        .await
-        .unwrap();
-    if let Err(err) = adopted {
-        eprintln!("cannot establish lab state: {err}");
-        std::process::exit(1);
-    }
+    let _ = tokio::task::spawn_blocking(move || adopt_backend.adopt_state(&adopt_lab)).await;
     let state = AppState { hub, lab, backend };
     let app = router(state, config.ui_dir);
     let listener = tokio::net::TcpListener::bind(&config.listen)
@@ -302,12 +311,16 @@ mod tests {
     }
 
     fn serve(backend: Backend) -> std::net::SocketAddr {
+        serve_with(backend, LabState::default())
+    }
+
+    fn serve_with(backend: Backend, initial: LabState) -> std::net::SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let state = AppState {
             hub: Hub::new(),
-            lab: Arc::new(Mutex::new(LabState::default())),
+            lab: Arc::new(Mutex::new(initial)),
             backend,
         };
         let app = router(state, PathBuf::from("."));
@@ -390,10 +403,29 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let addr = serve(Backend::LabCtl(path.to_string_lossy().to_string()));
-        http(addr, "POST", "/api/mode", "application/json", "{\"mode\":\"mitm\",\"confirm\":true}");
+        let initial = LabState {
+            mode: "mitm".into(),
+            proxy: "ok".into(),
+            ..LabState::default()
+        };
+        let addr = serve_with(Backend::LabCtl(path.to_string_lossy().to_string()), initial);
         let (_, text) = http(addr, "GET", "/api/state", "application/json", "");
         assert!(text.contains("\"degraded\":true"), "{text}");
         assert!(text.contains("\"proxy\":\"down\""), "{text}");
+    }
+
+    #[test]
+    fn req_lab_023_unavailable_control_and_unknown_chaos_are_visible() {
+        let initial = LabState {
+            chaos_unknown: true,
+            control_error: Some("lab-ctl unavailable: cannot run".into()),
+            ..LabState::default()
+        };
+        let addr = serve_with(Backend::LabCtl("/nonexistent/lab-ctl".into()), initial);
+        let (status, text) = http(addr, "GET", "/api/state", "application/json", "");
+        assert_eq!(status, 200);
+        assert!(text.contains("\"control\":false"), "{text}");
+        assert!(text.contains("\"chaos_unknown\":true"), "{text}");
+        assert!(text.contains("lab-ctl unavailable"), "{text}");
     }
 }

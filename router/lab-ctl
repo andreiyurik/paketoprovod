@@ -26,13 +26,23 @@ fail() {
     exit 1
 }
 
+pid_matches() {
+    [ -r "/proc/$1/cmdline" ] || return 1
+    tr '\0' ' ' < "/proc/$1/cmdline" | grep -q "$2"
+}
+
 stop_pid_file() {
     pid_file="$1"
+    expected="$2"
     if [ -f "$pid_file" ]; then
         pid="$(cat "$pid_file" 2>/dev/null || true)"
         case "$pid" in
             ''|*[!0-9]*) ;;
-            *) kill "$pid" 2>/dev/null || true ;;
+            *)
+                if pid_matches "$pid" "$expected"; then
+                    kill "$pid" 2>/dev/null || true
+                fi
+                ;;
         esac
         rm -f "$pid_file"
     fi
@@ -49,7 +59,7 @@ local_port_listening() {
     hex_port="$(printf '%04X' "$1")"
     for table in /proc/net/tcp /proc/net/tcp6; do
         [ -r "$table" ] || continue
-        if awk -v want=":$hex_port" '$4 == "0A" && substr($2, length($2) - 4) == want { found = 1 } END { exit !found }' "$table"; then
+        if awk -v want=":$hex_port" '$4 == "0A" && substr($2, length($2) - 4) == want { addr = substr($2, 1, length($2) - 5); if (addr != "0100007F" && addr != "00000000000000000000000001000000") found = 1 } END { exit !found }' "$table"; then
             return 0
         fi
     done
@@ -76,7 +86,7 @@ wait_local_proxy() {
 start_raw_capture() {
     target_filter="${1:-}"
     ensure_runtime_dirs
-    stop_pid_file "$TCPDUMP_PID_FILE"
+    stop_pid_file "$TCPDUMP_PID_FILE" tcpdump
     ts="$(date +%Y%m%d_%H%M%S)"
     pcap_out="$RAW_DIR/wire_${ts}.pcap"
     if [ -n "$target_filter" ]; then
@@ -90,7 +100,7 @@ start_raw_capture() {
 
 start_polarproxy_daemon() {
     ensure_runtime_dirs
-    stop_pid_file "$POLAR_PID_FILE"
+    stop_pid_file "$POLAR_PID_FILE" PolarProxy
     "$POLAR_BIN" \
         -p "$PROXY_PORT",80,443 \
         -x "$CERT_DIR/polarproxy_root_ca.cer" \
@@ -105,7 +115,7 @@ start_local_proxy() {
     [ -x "$POLAR_BIN" ] || fail "PolarProxy not found or not executable: $POLAR_BIN"
     start_polarproxy_daemon
     if ! wait_local_proxy "$(cat "$POLAR_PID_FILE")"; then
-        stop_pid_file "$POLAR_PID_FILE"
+        stop_pid_file "$POLAR_PID_FILE" PolarProxy
         fail "PolarProxy did not start listening on :$PROXY_PORT"
     fi
     echo "PolarProxy started on :$PROXY_PORT, CA server on http://${LAB_IP}:10080/polarproxy.cer, PCAP-over-IP on :57012"
@@ -122,7 +132,21 @@ check_remote_proxy() {
 }
 
 mitm_active() {
-    nft list table inet "$NFT_TABLE" >/dev/null 2>&1
+    nft list table inet "$NFT_TABLE" 2>/dev/null | grep -Eq 'redirect to|dnat '
+}
+
+rollback_mitm() {
+    disable_mitm_nftables
+    stop_pid_file "$POLAR_PID_FILE" PolarProxy
+}
+
+install_mitm() {
+    if [ -n "$1" ]; then
+        allow_remote_proxy_forward "$1"
+    else
+        revoke_remote_proxy_forward
+    fi
+    enable_mitm_nftables "$2" "$1"
 }
 
 proxy_health() {
@@ -130,7 +154,11 @@ proxy_health() {
         echo "none"
         return 0
     fi
-    health_proxy="$(remote_proxy_host 2>/dev/null || true)"
+    health_proxy=""
+    if [ -f "$PROXY_HOST_FILE" ]; then
+        health_proxy="$(remote_proxy_host 2>/dev/null || true)"
+        [ -n "$health_proxy" ] || { echo "down"; return 0; }
+    fi
     if [ -n "$health_proxy" ]; then
         probe=0
         remote_port_open "$health_proxy" "$PROXY_PORT" || probe=$?
@@ -149,17 +177,45 @@ netem_fields() {
         echo "netem=none"
         return 0
     fi
-    delay="$(printf '%s\n' "$line" | sed -n 's/.* delay \([0-9][0-9]*\)\(\.[0-9]*\)\{0,1\}ms.*/\1/p')"
-    jitter="$(printf '%s\n' "$line" | sed -n 's/.* delay [0-9.]*ms  *\([0-9][0-9]*\)\(\.[0-9]*\)\{0,1\}ms.*/\1/p')"
-    loss="$(printf '%s\n' "$line" | sed -n 's/.* loss \([0-9][0-9]*\)\(\.[0-9]*\)\{0,1\}%.*/\1/p')"
-    if [ -z "$delay" ] && [ -z "$loss" ]; then
+    parsed="$(printf '%s\n' "$line" | awk '
+        function to_ms(token) {
+            if (token ~ /^[0-9.]+us$/) return token / 1000
+            if (token ~ /^[0-9.]+ms$/) return token + 0
+            if (token ~ /^[0-9.]+s$/) return token * 1000
+            return -1
+        }
+        BEGIN { delay = -1; jitter = 0; loss = "" }
+        {
+            for (i = 1; i <= NF; i++) {
+                if ($i == "delay") {
+                    delay = to_ms($(i + 1))
+                    jitter = to_ms($(i + 2))
+                    if (jitter < 0) jitter = 0
+                }
+                if ($i == "loss" && $(i + 1) ~ /^[0-9.]+%$/) {
+                    loss = $(i + 1)
+                    sub(/%$/, "", loss)
+                    loss = loss + 0
+                }
+            }
+        }
+        END {
+            if (delay < 0 && loss == "") exit 1
+            printf "%d %d %d\n", (delay < 0 ? 0 : delay) + 0.5, jitter + 0.5, loss + 0.5
+        }
+    ' || true)"
+    if [ -z "$parsed" ]; then
         echo "netem=unparsed"
         return 0
     fi
+    set -- $parsed
+    delay="$1"
+    jitter="$2"
+    loss="$3"
     echo "netem=active"
-    echo "delay=${delay:-0}"
-    echo "jitter=${jitter:-0}"
-    echo "loss=${loss:-0}"
+    echo "delay=$delay"
+    echo "jitter=$jitter"
+    echo "loss=$loss"
 }
 
 show_state() {
@@ -191,15 +247,15 @@ remote_proxy_host() {
 allow_remote_proxy_forward() {
     proxy="$1"
     uci -q delete firewall.lab_mitm_proxy || true
-    uci set firewall.lab_mitm_proxy=rule
-    uci set firewall.lab_mitm_proxy.name='lab_mitm_proxy'
-    uci set firewall.lab_mitm_proxy.src='lab'
-    uci set firewall.lab_mitm_proxy.dest='*'
-    uci set firewall.lab_mitm_proxy.dest_ip="$proxy"
-    uci set firewall.lab_mitm_proxy.proto='tcp'
-    uci set firewall.lab_mitm_proxy.dest_port="$PROXY_PORT"
-    uci set firewall.lab_mitm_proxy.target='ACCEPT'
-    uci commit firewall
+    uci set firewall.lab_mitm_proxy=rule || return 1
+    uci set firewall.lab_mitm_proxy.name='lab_mitm_proxy' || return 1
+    uci set firewall.lab_mitm_proxy.src='lab' || return 1
+    uci set firewall.lab_mitm_proxy.dest='*' || return 1
+    uci set firewall.lab_mitm_proxy.dest_ip="$proxy" || return 1
+    uci set firewall.lab_mitm_proxy.proto='tcp' || return 1
+    uci set firewall.lab_mitm_proxy.dest_port="$PROXY_PORT" || return 1
+    uci set firewall.lab_mitm_proxy.target='ACCEPT' || return 1
+    uci commit firewall || return 1
     /etc/init.d/firewall reload >/dev/null 2>&1 || echo "firewall reload failed" >&2
 }
 
@@ -215,26 +271,26 @@ enable_mitm_nftables() {
     target_ip="${1:-}"
     proxy="${2:-}"
     nft delete table inet "$NFT_TABLE" 2>/dev/null || true
-    nft add table inet "$NFT_TABLE"
-    nft add chain inet "$NFT_TABLE" prerouting '{ type nat hook prerouting priority dstnat; policy accept; }'
-    nft add chain inet "$NFT_TABLE" forward '{ type filter hook forward priority filter; policy accept; }'
+    nft add table inet "$NFT_TABLE" || return 1
+    nft add chain inet "$NFT_TABLE" prerouting '{ type nat hook prerouting priority dstnat; policy accept; }' || return 1
+    nft add chain inet "$NFT_TABLE" forward '{ type filter hook forward priority filter; policy accept; }' || return 1
 
     exempt=""
     if [ -n "$proxy" ]; then
         exempt="ip saddr != $proxy"
         action="dnat ip to $proxy:$PROXY_PORT"
-        nft add chain inet "$NFT_TABLE" postrouting '{ type nat hook postrouting priority srcnat; policy accept; }'
-        nft add rule inet "$NFT_TABLE" postrouting ip daddr "$proxy" tcp dport "$PROXY_PORT" counter masquerade
+        nft add chain inet "$NFT_TABLE" postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' || return 1
+        nft add rule inet "$NFT_TABLE" postrouting ip daddr "$proxy" tcp dport "$PROXY_PORT" counter masquerade || return 1
     else
         action="redirect to :$PROXY_PORT"
     fi
 
     if [ -n "$target_ip" ]; then
-        nft add rule inet "$NFT_TABLE" forward iifname "$LAB_IFACE" ip saddr "$target_ip" udp dport 443 counter reject
-        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" ip saddr "$target_ip" $exempt ip daddr != "$LAB_IP" tcp dport 443 counter $action
+        nft add rule inet "$NFT_TABLE" forward iifname "$LAB_IFACE" ip saddr "$target_ip" udp dport 443 counter reject || return 1
+        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" ip saddr "$target_ip" $exempt ip daddr != "$LAB_IP" tcp dport 443 counter $action || return 1
     else
-        nft add rule inet "$NFT_TABLE" forward iifname "$LAB_IFACE" udp dport 443 counter reject
-        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" $exempt ip daddr != "$LAB_IP" tcp dport 443 counter $action
+        nft add rule inet "$NFT_TABLE" forward iifname "$LAB_IFACE" udp dport 443 counter reject || return 1
+        nft add rule inet "$NFT_TABLE" prerouting iifname "$LAB_IFACE" $exempt ip daddr != "$LAB_IP" tcp dport 443 counter $action || return 1
     fi
 }
 
@@ -308,8 +364,8 @@ show_status() {
 }
 
 stop_all() {
-    stop_pid_file "$TCPDUMP_PID_FILE"
-    stop_pid_file "$POLAR_PID_FILE"
+    stop_pid_file "$TCPDUMP_PID_FILE" tcpdump
+    stop_pid_file "$POLAR_PID_FILE" PolarProxy
     disable_mitm_nftables
     disable_kernel_trace
     disable_chaos_netem
@@ -334,7 +390,7 @@ case "$cmd" in
         ;;
     passive)
         disable_mitm_nftables
-        stop_pid_file "$POLAR_PID_FILE"
+        stop_pid_file "$POLAR_PID_FILE" PolarProxy
         start_raw_capture "${1:-}"
         ;;
     mitm)
@@ -344,21 +400,21 @@ case "$cmd" in
                 disable_mitm_nftables
                 exit 1
             fi
-            stop_pid_file "$POLAR_PID_FILE"
+            stop_pid_file "$POLAR_PID_FILE" PolarProxy
         else
             if ! (start_local_proxy); then
                 disable_mitm_nftables
                 exit 1
             fi
         fi
+        if ! (install_mitm "$proxy" "${1:-}"); then
+            rollback_mitm
+            fail "failed to install the MITM redirect rules"
+        fi
         start_raw_capture "${1:-}"
         if [ -n "$proxy" ]; then
-            allow_remote_proxy_forward "$proxy"
             echo "TLS from the lab is redirected to PolarProxy on $proxy:$PROXY_PORT"
-        else
-            revoke_remote_proxy_forward
         fi
-        enable_mitm_nftables "${1:-}" "$proxy"
         ;;
     chaos)
         enable_chaos_netem "${1:-120}" "${2:-25}" "${3:-3}"
