@@ -596,6 +596,7 @@ mod tests {
                 "TLS Начало ClientHello: продолжение в следующем сегменте",
                 "TLS ClientHello → news.test",
                 "TLS ServerHello (TLS 1.2)",
+                "TCP Продолжение Certificate :443→:51800",
                 "TLS Certificate: news.test ← Trusted Root CA",
                 "TCP FIN+ACK :51800→:443",
                 "TCP FIN+ACK :443→:51800",

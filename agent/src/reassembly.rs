@@ -20,6 +20,7 @@ struct Stream {
     contiguous: Vec<u8>,
     pending: Vec<(usize, Vec<u8>)>,
     segments_used: usize,
+    server_hello_emitted: bool,
     state: StreamState,
     last_seen_ms: u64,
     last_used_tick: u64,
@@ -32,6 +33,7 @@ impl Stream {
             contiguous: Vec::new(),
             pending: Vec::new(),
             segments_used: 0,
+            server_hello_emitted: false,
             state: StreamState::Collecting,
             last_seen_ms: now_ms,
             last_used_tick: tick,
@@ -80,6 +82,7 @@ pub struct Buffered<'a> {
     pub data: &'a [u8],
     pub previous_len: usize,
     pub segments_used: usize,
+    pub server_hello_emitted: bool,
     pub full: bool,
 }
 
@@ -137,8 +140,10 @@ impl StreamTable {
         self.insert_stream(key, syn_seq.wrapping_add(1), now_ms);
     }
 
-    pub fn close(&mut self, key: &FlowKey) {
-        self.flows.remove(key);
+    pub fn mark_server_hello_emitted(&mut self, key: &FlowKey) {
+        if let Some(stream) = self.flows.get_mut(key) {
+            stream.server_hello_emitted = true;
+        }
     }
 
     pub fn finish(&mut self, key: &FlowKey) {
@@ -179,6 +184,7 @@ impl StreamTable {
             data: &stream.contiguous,
             previous_len,
             segments_used: stream.segments_used,
+            server_hello_emitted: stream.server_hello_emitted,
             full: stream.contiguous.len() >= MAX_BYTES_PER_DIRECTION,
         })
     }
@@ -225,7 +231,6 @@ mod tests {
         table.push(key(1), 100, b"abc", 0);
         table.finish(&key(1));
         assert!(table.push(key(1), 103, b"def", 0).is_none());
-        table.close(&key(1));
-        assert_eq!(table.len(), 0);
+        assert_eq!(table.len(), 1);
     }
 }
