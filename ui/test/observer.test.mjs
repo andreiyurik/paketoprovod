@@ -157,3 +157,18 @@ test('req_obs_015_server_hello_gives_negotiated_version_else_offered_kept', () =
   assert.equal(without.sites[0].negotiatedVersion, null);
   assert.equal(without.sites[0].offeredVersion, 'TLS 1.3');
 });
+
+test('req_obs_016_same_name_and_ip_aggregate_into_one_group_with_connection_count', () => {
+  const summary = summarizeObserver([hello('a.test', 1), data(10, 2), hello('a.test', 3, '51515'), data(20, 4, '51515')]);
+  assert.equal(summary.sites.length, 2);
+  assert.equal(summary.siteGroups.length, 1);
+  assert.equal(summary.siteGroups[0].connections, 2);
+  assert.equal(summary.siteGroups[0].dataPackets, 2);
+  assert.equal(summary.siteGroups[0].dataBytes, 30);
+});
+
+test('req_obs_017_unnamed_flows_stay_separate_per_ip', () => {
+  const other = { ...data(5, 3), layers: flow('1.1.1.1', '443', '10.77.0.101', '40000') };
+  const summary = summarizeObserver([data(5, 1), other]);
+  assert.equal(summary.siteGroups.length, 2);
+});

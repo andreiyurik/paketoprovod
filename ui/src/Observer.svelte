@@ -10,10 +10,15 @@
   const pick = (simpleText, detailedText) => (simple ? simpleText : detailedText);
   const clock = (ts) => new Date(ts).toLocaleTimeString('ru-RU', { hour12: false });
   const postcard = $derived(summary.http.find((item) => item.hasPassword) ?? summary.http[0] ?? null);
-  const envelope = $derived(summary.sites.find((site) => site.name) ?? summary.sites[0] ?? null);
+  const envelope = $derived(summary.siteGroups.find((site) => site.name) ?? summary.siteGroups[0] ?? null);
   const hasBytes = (site) => site.dataPackets > 0;
   const siteTitle = (site) =>
     site.name ?? (site.unnamed ? `без имени (${site.dstIp})` : `имя скрыто (нет SNI или ECH)${site.dstIp ? `, ${site.dstIp}` : ''}`);
+  const connectionsText = (count) => {
+    const last = count % 10;
+    const word = count % 100 >= 11 && count % 100 <= 14 ? 'соединений' : last === 1 ? 'соединение' : last >= 2 && last <= 4 ? 'соединения' : 'соединений';
+    return `${count} ${word}`;
+  };
   const versionText = (site) =>
     site.negotiatedVersion ?? (site.offeredVersion ? `предложена ${site.offeredVersion}` : null);
   const sameSite = $derived(!postcard || !envelope || postcard.host === envelope.name);
@@ -93,13 +98,13 @@
 
     <section>
       <h3>🔒 {pick('Защищённые сайты', 'TLS: имя сайта (SNI)')} <Help term="sni" /></h3>
-      {#if summary.sites.length}
+      {#if summary.siteGroups.length}
         <ul class="rows">
-          {#each summary.sites as site}
+          {#each summary.siteGroups as site}
             <li>
               <b>{siteTitle(site)}</b>
               <span class="meta">
-                {site.dstIp ?? ''}{versionText(site) ? ` · ${versionText(site)}` : ''}
+                {site.dstIp ?? ''}{site.connections > 1 ? ` · ${connectionsText(site.connections)}` : ''}{versionText(site) ? ` · ${versionText(site)}` : ''}
                 {#if hasBytes(site)} · {site.dataPackets} пак., {site.dataBytes} Б шифр.{/if}
               </span>
             </li>
@@ -178,7 +183,7 @@
   }
   .compare {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
     gap: 0.6rem;
   }
   .card {
@@ -197,18 +202,19 @@
     background: color-mix(in srgb, var(--c-tls) 8%, var(--panel));
   }
   dl {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 0.2rem 0.5rem;
+    display: block;
     margin: 0;
     font-size: 0.85rem;
   }
   dt {
     color: var(--muted);
+    font-size: 0.75rem;
+    margin-top: 0.35rem;
   }
   dd {
     margin: 0;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    word-break: normal;
     font-family: ui-monospace, monospace;
   }
   section {
