@@ -48,11 +48,12 @@
 
   function check(value) {
     const expected = step.kind === 'choice' ? step.correct(events) : step.expected(events);
-    if (expected == null) {
+    const accepted = Array.isArray(expected) ? expected : expected == null ? [] : [expected];
+    if (accepted.length === 0) {
       feedback = { kind: 'pending', text: 'Пока нет данных. Дождитесь нужных пакетов на диаграмме.' };
       return;
     }
-    if (normalize(value) === normalize(expected)) {
+    if (accepted.some((item) => normalize(value) === normalize(item))) {
       feedback = { kind: 'ok', text: step.why };
     } else {
       feedback = { kind: 'bad', text: 'Не совсем. Возьмите подсказку или посмотрите на подсвеченный пакет.' };
@@ -136,7 +137,7 @@
       {#if settings.teacher}
         <div class="teacher-key">
           <strong>Для учителя:</strong>
-          {answerKey ?? 'ответ появится, когда в сети будут нужные пакеты'}
+          {(Array.isArray(answerKey) ? answerKey.join(' / ') : answerKey) || 'ответ появится, когда в сети будут нужные пакеты'}
           <button class="link" onclick={next}>Пропустить шаг</button>
         </div>
       {/if}
