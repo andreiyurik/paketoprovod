@@ -134,6 +134,7 @@ enable_chaos_netem() {
 }
 
 disable_chaos_netem() {
+    command -v tc >/dev/null 2>&1 || return 0
     tc qdisc del dev "$LAB_IFACE" root 2>/dev/null || true
     tc qdisc show dev "$LAB_IFACE"
 }
