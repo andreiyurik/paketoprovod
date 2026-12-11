@@ -153,6 +153,13 @@
     }
   });
 
+  function clearAll() {
+    follow = true;
+    selectedId = null;
+    pinLost = false;
+    stream.clear();
+  }
+
   function toggleFollow() {
     follow = !follow;
     pinLost = false;
@@ -266,7 +273,7 @@
     <button class:on={settings.projector} onclick={toggleProjector} title="Крупный шрифт для проектора">Проектор</button>
   {/if}
   <button onclick={toggleLevel} title="Уровень объяснений">{settings.level === 'simple' ? 'Просто' : 'Подробно'}</button>
-  <button onclick={stream.clear}>Очистить</button>
+  <button onclick={clearAll}>Очистить</button>
   <button onclick={cycleTheme} title="Тема оформления">{themeLabel}</button>
 </header>
 

@@ -734,6 +734,7 @@ input[type='text'] {
 .l3 { --lc: #c76ad0; }
 .l4 { --lc: #e8795b; }
 .l5 { --lc: #8a95a8; }
+.lnone { --lc: var(--muted); }
 
 .layer {
   border-left-color: var(--lc);
@@ -748,7 +749,21 @@ input[type='text'] {
   display: none;
 }
 
+.hex-box {
+  position: relative;
+}
+
+.ch-probe {
+  position: absolute;
+  visibility: hidden;
+  width: 100ch;
+  height: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+}
+
 .hex-scroll {
+  scrollbar-gutter: stable;
   max-height: 220px;
   overflow-y: auto;
 }

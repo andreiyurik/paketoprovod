@@ -1,13 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rowSizeFor, buildRows, byteCounts, bytesNote } from '../src/hex.js';
+import { rowSizeFor, rowWidthCh, SCROLLBAR_ROOM_PX, buildRows, byteCounts, bytesNote } from '../src/hex.js';
 
 const layers = [{ start: 0, end: 2 }, { start: 2, end: 20 }];
 const hex = '41424344'.repeat(5);
 
 test('req_bytes_001_row_size_follows_width', () => {
-  assert.equal(rowSizeFor(260), 8);
-  assert.equal(rowSizeFor(600), 16);
+  const ch = 6.6;
+  assert.equal(rowSizeFor(0, ch), 0);
+  assert.equal(rowSizeFor(500, 0), 0);
+  assert.equal(rowSizeFor(600, ch), 16);
+  assert.equal(rowSizeFor(Math.ceil(rowWidthCh(16) * ch) + SCROLLBAR_ROOM_PX, ch), 16);
+  assert.equal(rowSizeFor(Math.ceil(rowWidthCh(16) * ch) + SCROLLBAR_ROOM_PX - 1, ch), 8);
+  assert.equal(rowSizeFor(Math.ceil(rowWidthCh(8) * ch) + SCROLLBAR_ROOM_PX - 1, ch), 4);
+  assert.equal(rowSizeFor(100, ch), 4);
+});
+
+test('req_bytes_001_row_fits_at_219px', () => {
+  for (const ch of [6, 6.6, 7]) {
+    const size = rowSizeFor(219, ch);
+    assert.ok(rowWidthCh(size) * ch + SCROLLBAR_ROOM_PX <= 219 || size === 4);
+  }
+  assert.equal(rowSizeFor(219, 6.6), 4);
 });
 
 test('req_bytes_001_rows_for_row_size', () => {
