@@ -180,10 +180,17 @@ input:focus-visible {
   margin: 6px 0 0;
 }
 
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+
 main {
   display: grid;
   grid-template-columns: 1fr 380px;
-  height: calc(100vh - 57px);
+  flex: 1 1 0;
   min-height: 0;
 }
 
