@@ -20,7 +20,7 @@ export function createStream() {
     pinned: [],
     connected: false,
     paused: false,
-    lab: { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 }, simulated: false, control: false, proxy: 'none', degraded: false },
+    lab: { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 }, simulated: false, control: false, proxy: 'none', degraded: false, chaos_unknown: false, control_error: null },
     error: ''
   });
   const pins = createPins();
