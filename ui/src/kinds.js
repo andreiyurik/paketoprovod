@@ -41,6 +41,8 @@ export const hasMissingKind = (events) => events.some((event) => typeof event?.k
 
 export const isKind = (event, ...kinds) => kinds.includes(event?.kind);
 
+export const isRetransmission = (event) =>
+  !!event?.dropped || Number(event?.fields?.find((f) => f.name === 'attempt')?.value) > 1;
 export const isDnsQuery = (event) => event?.kind === KINDS.DNS_QUERY;
 export const isDnsReply = (event) => isKind(event, KINDS.DNS_ANSWER, KINDS.DNS_NXDOMAIN);
 export const isClientHello = (event) => event?.kind === KINDS.TLS_CLIENT_HELLO;

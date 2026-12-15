@@ -1,7 +1,10 @@
-use crate::demo::{CLIENT_IP, CLIENT_MAC, ROUTER_MAC, SERVER_IP, client_hello, ethernet, ipv4, scenario, tcp};
+use crate::demo::{
+    CLIENT_IP, CLIENT_MAC, ROUTER_MAC, SERVER_IP, client_hello, client_hello_after, ethernet, ipv4,
+    post_quantum_key_share, scenario, tcp,
+};
 use crate::kind::Kind;
 use crate::parse::{Event, Parser};
-use crate::retransmission::{ATTEMPT_FIELD, MAX_TRACKED_SEGMENTS, RETRANSMISSION_WINDOW_MS, mark_retransmission};
+use crate::retransmission::{ATTEMPT_FIELD, MAX_TRACKED_SEGMENTS, RETRANSMISSION_WINDOW_MS, is_retransmittable, mark_retransmission};
 
 const SYN: u8 = 0x02;
 const ACK: u8 = 0x10;
@@ -109,29 +112,33 @@ fn req_retx_006_live_path_never_sets_dropped() {
 
 #[test]
 fn req_retx_007_demo_and_live_emit_same_shape_for_retransmission() {
+    let mut compared = 0;
     for mitm in [false, true] {
-        for (_, frame) in scenario(mitm) {
+        for (index, (_, frame)) in scenario(mitm).into_iter().enumerate() {
             let mut demo_parser = Parser::default();
             let Some(original) = demo_parser.parse(&frame, 0) else {
                 continue;
             };
+            if !is_retransmittable(&original) {
+                continue;
+            }
             let mut demo_copy = original.clone();
             mark_retransmission(&mut demo_copy, 2);
             let mut live_parser = Parser::default();
             live_parser.parse(&frame, 0);
-            let Some(live_copy) = live_parser.parse(&frame, 1000) else {
-                continue;
-            };
-            if attempt(&live_copy).is_none() {
-                continue;
-            }
+            let live_copy = live_parser
+                .parse(&frame, 1000)
+                .unwrap_or_else(|| panic!("scenario({mitm}) frame {index} lost its retransmission event"));
+            assert_eq!(attempt(&live_copy), Some("2"), "scenario({mitm}) frame {index}");
             assert_eq!(demo_copy.kind, live_copy.kind);
             assert_eq!(demo_copy.label, live_copy.label);
             assert_eq!(demo_copy.dropped, live_copy.dropped);
             let names = |e: &Event| e.fields.iter().map(|f| (f.name, f.value.clone())).collect::<Vec<_>>();
             assert_eq!(names(&demo_copy), names(&live_copy));
+            compared += 1;
         }
     }
+    assert!(compared > 20);
 }
 
 #[test]
@@ -154,4 +161,51 @@ fn req_retx_009_retransmitted_client_hello_has_one_complete_event() {
     let second = parser.parse(&frame, 900).unwrap();
     assert_eq!(first.kind, second.kind);
     assert_eq!(attempt(&second), Some("2"));
+}
+
+#[test]
+fn req_retx_010_two_segment_client_hello_retransmitted_yields_one_complete_event() {
+    let hello = client_hello_after("retx.example.org", &post_quantum_key_share());
+    let cut = 1400;
+    let first = client_segment(PORT, 1, PSH_ACK, &hello[..cut]);
+    let second = client_segment(PORT, 1 + cut as u32, PSH_ACK, &hello[cut..]);
+    let mut parser = Parser::default();
+    let events: Vec<Event> = [&first, &first, &second, &second]
+        .iter()
+        .enumerate()
+        .map(|(i, frame)| {
+            parser
+                .parse(frame, i as u64 * 100)
+                .unwrap_or_else(|| panic!("segment {i} yielded no event"))
+        })
+        .collect();
+    let complete: Vec<&Event> = events.iter().filter(|e| e.label.starts_with("ClientHello →")).collect();
+    assert_eq!(complete.len(), 1);
+    assert!(complete[0].fields.iter().any(|f| f.name == "sni" && f.value == "retx.example.org"));
+    assert_eq!(attempt(&events[0]), None);
+    assert_eq!(attempt(&events[1]), Some("2"));
+    assert_eq!(attempt(&events[3]), Some("2"));
+    assert!(events.iter().all(|e| !e.dropped));
+}
+
+#[test]
+fn req_retx_011_hundred_thousand_unique_segments_stay_bounded_and_fast() {
+    let mut table = crate::retransmission::RetransmissionTable::default();
+    let flow = (std::net::Ipv4Addr::new(10, 0, 0, 1), 1000, std::net::Ipv4Addr::new(10, 0, 0, 2), 443);
+    let started = std::time::Instant::now();
+    for i in 0..100_000u32 {
+        table.observe(flow, i.wrapping_mul(2654435761), SYN, 0, i as u64, true);
+        assert!(table.len() <= MAX_TRACKED_SEGMENTS);
+        assert!(table.queued() <= MAX_TRACKED_SEGMENTS * 2 + 1);
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn req_retx_012_segments_without_event_do_not_occupy_slots() {
+    let mut parser = Parser::default();
+    for i in 0..200u32 {
+        parser.parse(&client_segment(PORT, i * 10, PSH_ACK, b"\x00\x01\x02 not a protocol"), 0);
+    }
+    assert_eq!(parser.tracked_retransmission_segments(), 0);
 }

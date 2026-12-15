@@ -5,6 +5,7 @@ use crate::demo::{
 use crate::kind::Kind;
 use crate::parse::{Event, Parser};
 use crate::reassembly::{MAX_BYTES_PER_DIRECTION, MAX_TRACKED_FLOWS, StreamTable};
+use crate::retransmission::MAX_TRACKED_SEGMENTS;
 use std::net::Ipv4Addr;
 
 const CLIENT_PORT: u16 = 52000;
@@ -440,8 +441,11 @@ fn req_reasm_fuzz_001_no_panic_on_arbitrary_segment_streams() {
             }
         }
         for frame in &frames {
-            parser.parse(frame, round as u64 * 10);
-            assert!(parser.tracked_flows() <= MAX_TRACKED_FLOWS);
+            for replay in 0..2 {
+                parser.parse(frame, round as u64 * 10 + replay);
+                assert!(parser.tracked_flows() <= MAX_TRACKED_FLOWS);
+                assert!(parser.tracked_retransmission_segments() <= MAX_TRACKED_SEGMENTS);
+            }
         }
     }
 }

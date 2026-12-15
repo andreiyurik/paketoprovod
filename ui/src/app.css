@@ -357,12 +357,6 @@ svg .packet-label {
   stroke-linejoin: round;
 }
 
-svg .cross {
-  fill: var(--c-drop);
-  font-size: 16px;
-  font-weight: 700;
-}
-
 .packet {
   cursor: pointer;
   animation: fade-in 0.3s ease-out;
@@ -391,7 +385,7 @@ svg .cross {
   animation: draw 0.35s ease-out;
 }
 
-.packet.dropped line {
+.packet.retransmitted line {
   stroke-dasharray: 6 5;
   animation: none;
 }

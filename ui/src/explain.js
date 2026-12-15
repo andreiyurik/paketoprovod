@@ -1,10 +1,10 @@
-import { KIND_GROUPS, eventMatchesFocus, isDnsReply } from './kinds.js';
+import { KIND_GROUPS, eventMatchesFocus, isDnsReply, isRetransmission } from './kinds.js';
 
 const RETRANSMISSION = {
   simple:
-    'Это повтор: отправитель не дождался «расписки» и отправил то же письмо ещё раз. Исходное письмо мы видели, а потерялось ли оно по дороге, мы не знаем. Об этом говорит только повтор.',
+    'Телефон повторил письмо: ответ на него потерялся по дороге. Сами потерянные письма по пути к телефону мы не видим, видны только повторы.',
   detailed:
-    'Повторная отправка того же TCP-сегмента (тот же seq). Перехват видит только то, что отправитель послал снова, потерю он не видит: пакеты, отброшенные netem на исходящей очереди br-lab, до точки захвата не доходят. После каждого повтора пауза удваивается.'
+    'Повторная отправка того же TCP-сегмента (тот же seq): телефон не получил ответ и послал снова. Пакеты, потерянные по пути к телефону (netem на исходящей очереди br-lab), отбрасываются до точки захвата и не видны вообще: видно только повтор от телефона. После каждого повтора пауза удваивается.'
 };
 
 const rules = [
@@ -56,7 +56,7 @@ const rules = [
 
 export function explain(event, level = 'detailed') {
   const pick = (detailed, simple) => (level === 'simple' && simple ? simple : detailed);
-  if (event.dropped || Number(event.fields?.find((f) => f.name === 'attempt')?.value) > 1) {
+  if (isRetransmission(event)) {
     return pick(RETRANSMISSION.detailed, RETRANSMISSION.simple);
   }
   if (event.proto === 'DNS') {
