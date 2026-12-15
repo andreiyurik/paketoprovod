@@ -312,15 +312,24 @@ async fn main() {
             std::process::exit(1);
         });
     println!("paketod listening on http://{}", config.listen);
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .await
+        .unwrap();
+}
+
+fn state_changing_routes() -> Vec<(&'static str, axum::routing::MethodRouter<AppState>)> {
+    vec![
+        ("/api/auth/check", post(post_auth_check)),
+        ("/api/chaos", post(post_chaos)),
+        ("/api/chaos/off", post(post_chaos_off)),
+        ("/api/mode", post(post_mode)),
+    ]
 }
 
 fn router(state: AppState, ui_dir: PathBuf) -> Router {
-    let protected = Router::new()
-        .route("/api/auth/check", post(post_auth_check))
-        .route("/api/chaos", post(post_chaos))
-        .route("/api/chaos/off", post(post_chaos_off))
-        .route("/api/mode", post(post_mode))
+    let protected = state_changing_routes()
+        .into_iter()
+        .fold(Router::new(), |router, (path, handler)| router.route(path, handler))
         .route_layer(axum::middleware::from_fn_with_state(state.auth.clone(), auth::require_auth));
     Router::new()
         .route("/ws", get(ws_handler))
@@ -333,7 +342,6 @@ fn router(state: AppState, ui_dir: PathBuf) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn req_portal_005_disabled_by_default() {
@@ -365,7 +373,9 @@ mod tests {
         std::thread::spawn(move || {
             tokio::runtime::Runtime::new().unwrap().block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-                axum::serve(listener, app).await.unwrap();
+                axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                    .await
+                    .unwrap();
             });
         });
         addr
@@ -451,21 +461,28 @@ mod tests {
 
     #[test]
     fn req_auth_004_lockout_after_five_failures_then_recovers() {
-        let limits = Limits {
-            max_failures: 5,
-            window: Duration::from_secs(60),
-            lockout: Duration::from_millis(600),
-        };
-        let addr = serve_token("004", &format!("{DUMMY_SECRET}\n"), limits);
+        let addr = serve_token("004", &format!("{DUMMY_SECRET}\n"), Limits::default());
         for _ in 0..5 {
             assert_eq!(post_chaos_with(addr, &bearer("wrong")).0, 401);
         }
-        let (status, text) = post_chaos_with(addr, &bearer(DUMMY_SECRET));
+        let (status, text) = post_chaos_with(addr, &bearer("wrong"));
         assert_eq!(status, 429);
         assert!(json_error(&text), "{text}");
-        assert!(text.contains("even the correct password is rejected"), "{text}");
-        std::thread::sleep(Duration::from_millis(800));
+        assert!(text.contains("the correct password still works"), "{text}");
         assert_eq!(post_chaos_with(addr, &bearer(DUMMY_SECRET)).0, 200);
+        assert_eq!(http_with(addr, "POST", "/api/auth/check", "application/json", "", &bearer(DUMMY_SECRET)).0, 204);
+    }
+
+    #[test]
+    fn req_auth_016_every_state_changing_route_requires_the_token() {
+        let auth = Auth::new(Gate::TokenFile(token_path("016", &format!("{DUMMY_SECRET}\n"))), Limits::default());
+        let addr = serve_full(Backend::Simulated, LabState::default(), auth);
+        let routes = state_changing_routes();
+        assert!(routes.len() >= 4);
+        for (path, _) in routes {
+            let (status, _) = http(addr, "POST", path, "application/json", "{}");
+            assert_eq!(status, 401, "{path}");
+        }
     }
 
     #[test]
@@ -539,8 +556,7 @@ mod tests {
     fn req_auth_009_token_never_appears_in_responses() {
         let limits = Limits {
             max_failures: 2,
-            window: Duration::from_secs(60),
-            lockout: Duration::from_secs(5),
+            ..Limits::default()
         };
         let addr = serve_token("009", &format!("{DUMMY_SECRET}\n"), limits);
         let probe = "dummy-probe-value-xyz";

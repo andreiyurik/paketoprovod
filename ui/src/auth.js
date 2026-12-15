@@ -47,7 +47,7 @@ export function sessionAuth() {
 
 export function describeFailure(status, fallback) {
   if (status === 401) return 'Неверный пароль учителя';
-  if (status === 429) return 'Слишком много попыток: подождите 30 секунд';
-  if (status === 503) return 'Пароль учителя на роутере не создан: файл /mnt/lab/api_token';
+  if (status === 429) return 'Слишком много неверных попыток с этого устройства: подождите 30 секунд';
+  if (status === 503) return 'Пароль учителя на роутере не создан: файл /etc/paketoprovod/api_token';
   return fallback;
 }
