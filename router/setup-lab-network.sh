@@ -5,6 +5,7 @@ LAB_SUBNET_IP="10.77.0.1"
 LAB_NETMASK="255.255.255.0"
 LAB_SSID="${1:-Beryl-Lab}"
 LAB_KEY="${2:-paketoprovod123}"
+LAB_TOKEN_FILE="${LAB_TOKEN_FILE:-/mnt/lab/api_token}"
 
 disable_flow_offloading() {
     uci set firewall.@defaults[0].flow_offloading='0'
@@ -105,6 +106,28 @@ configure_lab_wifi_ap() {
     uci commit wireless
 }
 
+ensure_teacher_token() {
+    if [ -s "$LAB_TOKEN_FILE" ]; then
+        chmod 600 "$LAB_TOKEN_FILE"
+        echo "Teacher password already exists: cat $LAB_TOKEN_FILE"
+        return 0
+    fi
+    mkdir -p "$(dirname "$LAB_TOKEN_FILE")"
+    (
+        umask 077
+        tr -dc 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789' < /dev/urandom | head -c 16 > "$LAB_TOKEN_FILE.new"
+        echo >> "$LAB_TOKEN_FILE.new"
+    )
+    if [ "$(wc -c < "$LAB_TOKEN_FILE.new")" -lt 17 ]; then
+        rm -f "$LAB_TOKEN_FILE.new"
+        echo "Could not generate the teacher password" >&2
+        return 1
+    fi
+    chmod 600 "$LAB_TOKEN_FILE.new"
+    mv "$LAB_TOKEN_FILE.new" "$LAB_TOKEN_FILE"
+    echo "Teacher password created. Read it on the router: cat $LAB_TOKEN_FILE"
+}
+
 reload_services() {
     /etc/init.d/log restart
     /etc/init.d/network reload
@@ -119,4 +142,5 @@ configure_bridge_and_interface
 configure_dhcp_and_dns_logging
 configure_firewall_zone
 configure_lab_wifi_ap
+ensure_teacher_token
 reload_services

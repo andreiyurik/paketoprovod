@@ -1,3 +1,4 @@
+mod auth;
 mod capture;
 mod demo;
 mod history;
@@ -19,6 +20,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use auth::{Auth, Gate, Limits};
 use history::Hub;
 use lab::{Backend, Chaos, LabError, LabState, SharedLab};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -40,6 +42,7 @@ struct Config {
     control: bool,
     lab_ctl: String,
     portal: Option<String>,
+    token_file: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -47,6 +50,7 @@ struct AppState {
     hub: Hub,
     lab: SharedLab,
     backend: Backend,
+    auth: Arc<Auth>,
 }
 
 #[derive(Serialize)]
@@ -59,6 +63,7 @@ struct Snapshot {
     degraded: bool,
     chaos_unknown: bool,
     control_error: Option<String>,
+    auth_required: bool,
 }
 
 struct ApiJson<T>(T);
@@ -86,7 +91,7 @@ struct ModeRequest {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: paketod (--iface <name> | --replay <file.pcap> | --demo) [--listen <addr:port>] [--ui <dir>] [--control] [--lab-ctl <path>] [--portal <lab-ip:port>]"
+        "usage: paketod (--iface <name> | --replay <file.pcap> | --demo) [--listen <addr:port>] [--ui <dir>] [--control] [--lab-ctl <path>] [--portal <lab-ip:port>] [--token-file <path>]"
     );
     std::process::exit(2);
 }
@@ -102,6 +107,7 @@ fn parse_args_from(args: impl Iterator<Item = String>) -> Config {
     let mut control = false;
     let mut lab_ctl = "/usr/bin/lab-ctl".to_string();
     let mut portal = None;
+    let mut token_file = None;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -117,6 +123,7 @@ fn parse_args_from(args: impl Iterator<Item = String>) -> Config {
             "--control" => control = true,
             "--lab-ctl" => lab_ctl = args.next().unwrap_or_else(|| usage()),
             "--portal" => portal = Some(args.next().unwrap_or_else(|| usage())),
+            "--token-file" => token_file = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
             _ => usage(),
         }
     }
@@ -127,6 +134,19 @@ fn parse_args_from(args: impl Iterator<Item = String>) -> Config {
         control,
         lab_ctl,
         portal,
+        token_file,
+    }
+}
+
+fn choose_backend(config: &Config) -> (Backend, Option<String>) {
+    match (&config.source, config.control) {
+        (Source::Demo, _) => (Backend::Simulated, None),
+        (_, true) if config.token_file.is_none() => (
+            Backend::Disabled,
+            Some("control disabled: start the agent with --token-file so that control is protected by the teacher password".to_string()),
+        ),
+        (_, true) => (Backend::LabCtl(config.lab_ctl.clone()), None),
+        (_, false) => (Backend::Disabled, None),
     }
 }
 
@@ -141,6 +161,7 @@ fn snapshot(state: &AppState) -> Snapshot {
         chaos_unknown: lab.chaos_unknown,
         control_error: lab.control_error.clone(),
         proxy: lab.proxy.clone(),
+        auth_required: state.auth.required(),
     }
 }
 
@@ -171,6 +192,10 @@ async fn get_state(State(state): State<AppState>) -> impl IntoResponse {
     let lab = state.lab.clone();
     let _ = tokio::task::spawn_blocking(move || backend.refresh_health(&lab)).await;
     Json(snapshot(&state))
+}
+
+async fn post_auth_check() -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 async fn post_chaos(State(state): State<AppState>, ApiJson(chaos): ApiJson<Chaos>) -> impl IntoResponse {
@@ -242,11 +267,13 @@ async fn main() {
     let config = parse_args();
     let hub = Hub::new();
     let lab: SharedLab = Arc::new(Mutex::new(LabState::default()));
-    let backend = match (&config.source, config.control) {
-        (Source::Demo, _) => Backend::Simulated,
-        (_, true) => Backend::LabCtl(config.lab_ctl.clone()),
-        (_, false) => Backend::Disabled,
-    };
+    let (backend, refusal) = choose_backend(&config);
+    if let Some(message) = refusal {
+        eprintln!("{message}");
+        lab.lock().unwrap().control_error = Some(message);
+    }
+    let gate = config.token_file.clone().map_or(Gate::Open, Gate::TokenFile);
+    let auth = Arc::new(Auth::new(gate, Limits::default()));
     if let Some(text) = &config.portal {
         match portal::bind_address(text) {
             Ok(addr) => {
@@ -276,7 +303,7 @@ async fn main() {
     let adopt_backend = backend.clone();
     let adopt_lab = lab.clone();
     let _ = tokio::task::spawn_blocking(move || adopt_backend.adopt_state(&adopt_lab)).await;
-    let state = AppState { hub, lab, backend };
+    let state = AppState { hub, lab, backend, auth };
     let app = router(state, config.ui_dir);
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
@@ -289,12 +316,16 @@ async fn main() {
 }
 
 fn router(state: AppState, ui_dir: PathBuf) -> Router {
-    Router::new()
-        .route("/ws", get(ws_handler))
-        .route("/api/state", get(get_state))
+    let protected = Router::new()
+        .route("/api/auth/check", post(post_auth_check))
         .route("/api/chaos", post(post_chaos))
         .route("/api/chaos/off", post(post_chaos_off))
         .route("/api/mode", post(post_mode))
+        .route_layer(axum::middleware::from_fn_with_state(state.auth.clone(), auth::require_auth));
+    Router::new()
+        .route("/ws", get(ws_handler))
+        .route("/api/state", get(get_state))
+        .merge(protected)
         .fallback_service(ServeDir::new(ui_dir))
         .with_state(state)
 }
@@ -302,6 +333,7 @@ fn router(state: AppState, ui_dir: PathBuf) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn req_portal_005_disabled_by_default() {
@@ -316,6 +348,10 @@ mod tests {
     }
 
     fn serve_with(backend: Backend, initial: LabState) -> std::net::SocketAddr {
+        serve_full(backend, initial, Auth::open())
+    }
+
+    fn serve_full(backend: Backend, initial: LabState, auth: Auth) -> std::net::SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -323,6 +359,7 @@ mod tests {
             hub: Hub::new(),
             lab: Arc::new(Mutex::new(initial)),
             backend,
+            auth: Arc::new(auth),
         };
         let app = router(state, PathBuf::from("."));
         std::thread::spawn(move || {
@@ -335,10 +372,21 @@ mod tests {
     }
 
     fn http(addr: std::net::SocketAddr, method: &str, path: &str, content_type: &str, body: &str) -> (u16, String) {
+        http_with(addr, method, path, content_type, body, "")
+    }
+
+    fn http_with(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        content_type: &str,
+        body: &str,
+        extra_header: &str,
+    ) -> (u16, String) {
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(addr).unwrap();
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: {content_type}\r\n{extra_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(request.as_bytes()).unwrap();
@@ -347,6 +395,165 @@ mod tests {
         let status = response.split(' ').nth(1).unwrap().parse().unwrap();
         let body = response.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
         (status, body)
+    }
+
+    const DUMMY_SECRET: &str = "dummy-test-secret-0001";
+
+    fn token_path(name: &str, content: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("paketod-auth-{}-{name}", std::process::id()));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn serve_token(name: &str, content: &str, limits: Limits) -> std::net::SocketAddr {
+        let auth = Auth::new(Gate::TokenFile(token_path(name, content)), limits);
+        serve_full(Backend::Simulated, LabState::default(), auth)
+    }
+
+    fn bearer(token: &str) -> String {
+        format!("Authorization: Bearer {token}\r\n")
+    }
+
+    fn post_chaos_with(addr: std::net::SocketAddr, header: &str) -> (u16, String) {
+        http_with(addr, "POST", "/api/chaos", "application/json", "{\"delay\":10,\"jitter\":0,\"loss\":0}", header)
+    }
+
+    #[test]
+    fn req_auth_001_post_without_token_is_401() {
+        let addr = serve_token("001", &format!("{DUMMY_SECRET}\n"), Limits::default());
+        for path in ["/api/chaos", "/api/chaos/off", "/api/mode", "/api/auth/check"] {
+            let (status, text) = http(addr, "POST", path, "application/json", "{}");
+            assert_eq!(status, 401, "{path}");
+            assert!(json_error(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn req_auth_002_wrong_token_is_401() {
+        let addr = serve_token("002", &format!("{DUMMY_SECRET}\n"), Limits::default());
+        let (status, text) = post_chaos_with(addr, &bearer("dummy-test-secret-0002"));
+        assert_eq!(status, 401);
+        assert!(json_error(&text), "{text}");
+        let (status, _) = post_chaos_with(addr, "Authorization: Basic abc\r\n");
+        assert_eq!(status, 401);
+    }
+
+    #[test]
+    fn req_auth_003_correct_token_passes() {
+        let addr = serve_token("003", &format!("{DUMMY_SECRET}\n"), Limits::default());
+        let (status, _) = post_chaos_with(addr, &bearer(DUMMY_SECRET));
+        assert_eq!(status, 200);
+        let (status, _) = http_with(addr, "POST", "/api/auth/check", "application/json", "", &bearer(DUMMY_SECRET));
+        assert_eq!(status, 204);
+        let (status, _) = http_with(addr, "POST", "/api/chaos/off", "application/json", "", &bearer(DUMMY_SECRET));
+        assert_eq!(status, 200);
+    }
+
+    #[test]
+    fn req_auth_004_lockout_after_five_failures_then_recovers() {
+        let limits = Limits {
+            max_failures: 5,
+            window: Duration::from_secs(60),
+            lockout: Duration::from_millis(600),
+        };
+        let addr = serve_token("004", &format!("{DUMMY_SECRET}\n"), limits);
+        for _ in 0..5 {
+            assert_eq!(post_chaos_with(addr, &bearer("wrong")).0, 401);
+        }
+        let (status, text) = post_chaos_with(addr, &bearer(DUMMY_SECRET));
+        assert_eq!(status, 429);
+        assert!(json_error(&text), "{text}");
+        assert!(text.contains("even the correct password is rejected"), "{text}");
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(post_chaos_with(addr, &bearer(DUMMY_SECRET)).0, 200);
+    }
+
+    #[test]
+    fn req_auth_005_missing_token_file_fails_closed_503() {
+        let missing = std::env::temp_dir().join(format!("paketod-auth-{}-absent", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        let cases = [
+            serve_full(Backend::Simulated, LabState::default(), Auth::new(Gate::TokenFile(missing), Limits::default())),
+            serve_token("005-empty", "\n", Limits::default()),
+        ];
+        for addr in cases {
+            let (status, text) = post_chaos_with(addr, &bearer(DUMMY_SECRET));
+            assert_eq!(status, 503);
+            assert!(json_error(&text), "{text}");
+            let (status, text) = http(addr, "GET", "/api/state", "application/json", "");
+            assert_eq!(status, 200);
+            assert!(text.contains("\"auth_required\":true"), "{text}");
+        }
+    }
+
+    #[test]
+    fn req_auth_006_state_and_ws_readable_without_token() {
+        let addr = serve_token("006", &format!("{DUMMY_SECRET}\n"), Limits::default());
+        let (status, text) = http(addr, "GET", "/api/state", "application/json", "");
+        assert_eq!(status, 200);
+        assert!(text.contains("\"auth_required\":true"), "{text}");
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(
+                b"GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+            )
+            .unwrap();
+        let mut head = [0u8; 12];
+        stream.read_exact(&mut head).unwrap();
+        assert_eq!(&head, b"HTTP/1.1 101");
+    }
+
+    #[test]
+    fn req_auth_007_control_without_token_file_is_disabled() {
+        let config = parse_args_from(["--iface", "br-lab", "--control"].map(String::from).into_iter());
+        let (backend, refusal) = choose_backend(&config);
+        assert!(!backend.is_enabled());
+        assert!(refusal.is_some_and(|m| m.contains("--token-file")));
+        let config = parse_args_from(["--iface", "br-lab", "--control", "--token-file", "/x"].map(String::from).into_iter());
+        let (backend, refusal) = choose_backend(&config);
+        assert!(backend.is_enabled() && refusal.is_none());
+        let initial = LabState {
+            control_error: Some("control disabled: start the agent with --token-file".into()),
+            ..LabState::default()
+        };
+        let addr = serve_with(Backend::Disabled, initial);
+        let (_, text) = http(addr, "GET", "/api/state", "application/json", "");
+        assert!(text.contains("\"control\":false"), "{text}");
+        assert!(text.contains("--token-file"), "{text}");
+    }
+
+    #[test]
+    fn req_auth_008_demo_mode_needs_no_token() {
+        let config = parse_args_from(["--demo", "--control"].map(String::from).into_iter());
+        let (backend, refusal) = choose_backend(&config);
+        assert!(backend.is_simulated() && refusal.is_none());
+        let addr = serve(Backend::Simulated);
+        assert_eq!(post_chaos_with(addr, "").0, 200);
+        let (_, text) = http(addr, "GET", "/api/state", "application/json", "");
+        assert!(text.contains("\"auth_required\":false"), "{text}");
+        assert_eq!(http(addr, "POST", "/api/auth/check", "application/json", "").0, 204);
+    }
+
+    #[test]
+    fn req_auth_009_token_never_appears_in_responses() {
+        let limits = Limits {
+            max_failures: 2,
+            window: Duration::from_secs(60),
+            lockout: Duration::from_secs(5),
+        };
+        let addr = serve_token("009", &format!("{DUMMY_SECRET}\n"), limits);
+        let probe = "dummy-probe-value-xyz";
+        let mut texts = Vec::new();
+        for header in [bearer(probe), bearer(probe), bearer(probe), bearer(DUMMY_SECRET)] {
+            let (_, text) = post_chaos_with(addr, &header);
+            texts.push(text);
+        }
+        texts.push(http(addr, "GET", "/api/state", "application/json", "").1);
+        for text in texts {
+            assert!(!text.contains(probe), "{text}");
+            assert!(!text.contains(DUMMY_SECRET), "{text}");
+        }
     }
 
     fn json_error(body: &str) -> bool {
