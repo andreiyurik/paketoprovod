@@ -68,6 +68,12 @@ test('req_obs_002_dns_questions_counted_with_first_time', () => {
   assert.equal(summary.empty, false);
 });
 
+test('req_obs_019_retransmitted_dns_attempts_are_not_counted', () => {
+  const retry = { ...dnsQuery('example.org', 20), fields: [f('qname', 'example.org'), f('attempt', '2')] };
+  const summary = summarizeObserver([dnsQuery('example.org', 10), retry]);
+  assert.deepEqual(summary.dns, [{ name: 'example.org', count: 1, firstTs: 10 }]);
+});
+
 test('req_obs_003_sni_site_collects_encrypted_packets_and_bytes_by_flow', () => {
   const summary = summarizeObserver([hello('example.org', 1), data(96, 2), data(1200, 3)]);
   assert.equal(summary.sites.length, 1);

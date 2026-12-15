@@ -1,8 +1,21 @@
 use serde::Serialize;
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
+macro_rules! define_kinds {
+    ($($variant:ident),+ $(,)?) => {
+        #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Kind {
+            $($variant),+
+        }
+
+        impl Kind {
+            #[cfg(test)]
+            pub const ALL: &'static [Kind] = &[$(Kind::$variant),+];
+        }
+    };
+}
+
+define_kinds!(
     ArpRequest,
     ArpReply,
     ArpProbe,
@@ -35,45 +48,9 @@ pub enum Kind {
     TlsCertificateFragment,
     TlsApplicationData,
     TlsAlert,
-}
+);
 
 impl Kind {
-    #[cfg(test)]
-    pub const ALL: [Kind; 32] = [
-        Kind::ArpRequest,
-        Kind::ArpReply,
-        Kind::ArpProbe,
-        Kind::ArpAnnounce,
-        Kind::DhcpDiscover,
-        Kind::DhcpOffer,
-        Kind::DhcpRequest,
-        Kind::DhcpAck,
-        Kind::DhcpOther,
-        Kind::DnsQuery,
-        Kind::DnsAnswer,
-        Kind::DnsNxdomain,
-        Kind::IcmpEchoRequest,
-        Kind::IcmpEchoReply,
-        Kind::TcpSyn,
-        Kind::TcpSynAck,
-        Kind::TcpHandshakeAck,
-        Kind::TcpFin,
-        Kind::TcpRst,
-        Kind::TcpContinuation,
-        Kind::HttpRequest,
-        Kind::HttpRequestFragment,
-        Kind::HttpResponse,
-        Kind::HttpResponseFragment,
-        Kind::TlsClientHello,
-        Kind::TlsClientHelloFragment,
-        Kind::TlsServerHello,
-        Kind::TlsServerHelloFragment,
-        Kind::TlsCertificate,
-        Kind::TlsCertificateFragment,
-        Kind::TlsApplicationData,
-        Kind::TlsAlert,
-    ];
-
     pub fn is_fragment(self) -> bool {
         matches!(
             self,

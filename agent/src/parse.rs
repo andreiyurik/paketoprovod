@@ -745,13 +745,15 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
             let hs = data.get(5..)?;
             let hs_type = *hs.first()?;
             let msg_len = u24_at(hs, 1)?;
-            let (fragment_of, stage, fragment_kind) = match hs_type {
-                1 if hs.len() < 4 + msg_len => ("ClientHello", TLS_FRAGMENT_STAGES[0], Kind::TlsClientHelloFragment),
-                2 if hs.len() < 4 + msg_len => ("ServerHello", TLS_FRAGMENT_STAGES[0], Kind::TlsServerHelloFragment),
-                11 if !certificate_message_complete(hs) => ("Certificate", TLS_FRAGMENT_STAGES[1], Kind::TlsCertificateFragment),
-                _ => ("", "", Kind::TlsAlert),
+            let fragment = match hs_type {
+                1 if hs.len() < 4 + msg_len => Some(("ClientHello", TLS_FRAGMENT_STAGES[0], Kind::TlsClientHelloFragment)),
+                2 if hs.len() < 4 + msg_len => Some(("ServerHello", TLS_FRAGMENT_STAGES[0], Kind::TlsServerHelloFragment)),
+                11 if !certificate_message_complete(hs) => {
+                    Some(("Certificate", TLS_FRAGMENT_STAGES[1], Kind::TlsCertificateFragment))
+                }
+                _ => None,
             };
-            if !fragment_of.is_empty() {
+            if let Some((fragment_of, stage, fragment_kind)) = fragment {
                 fields.push(field("tls_stage", stage));
                 let label = format!("Начало {fragment_of}: продолжение в следующем сегменте");
                 return Some(tls_event(label, fragment_kind, fields, src, dst, ts_ms));

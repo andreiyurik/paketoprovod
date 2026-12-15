@@ -45,7 +45,7 @@ const retransmitted = (events) => {
   return events.some((e) => {
     if (newest - e.ts_ms > RECENT_WINDOW_MS) return false;
     if (e.dropped || field(e, 'attempt')) return true;
-    if (!isTcpSyn(e)) return false;
+    if (!isTcpSyn(e) || field(e, 'flags') !== 'SYN') return false;
     const key = `${e.src}:${field(e, 'src_port')}:${field(e, 'seq')}`;
     const previous = lastSeen.get(key);
     lastSeen.set(key, e.ts_ms);

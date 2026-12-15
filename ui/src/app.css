@@ -968,3 +968,11 @@ header button.on {
   border-color: var(--c-dhcp);
   color: var(--c-dhcp);
 }
+
+.agent-stale {
+  margin: 0;
+  padding: 0.6em 1em;
+  background: var(--c-drop);
+  color: #fff;
+  font-weight: 600;
+}

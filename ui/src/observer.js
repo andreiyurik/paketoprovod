@@ -77,7 +77,7 @@ export function summarizeObserver(events, lab = null) {
   };
 
   for (const event of events) {
-    if (isDnsQuery(event)) {
+    if (isDnsQuery(event) && !(Number(field(event, 'attempt')) > 1)) {
       const name = field(event, 'qname');
       if (!name) continue;
       const known = dnsByName.get(name);
