@@ -58,3 +58,35 @@ test('req_mis_007_badlink_step_says_five_percent_loss_needed', () => {
   assert.match(text, /Мобильная сеть/);
   assert.ok(step('badlink', 0).hints.length > 0);
 });
+
+const syn = (ts, attempt) => ({
+  proto: 'TCP',
+  kind: KINDS.TCP_SYN,
+  label: attempt ? `SYN :51514→:443 (повтор ${attempt - 1})` : 'SYN :51514→:443',
+  src: '10.77.0.101',
+  dst: '93.184.216.34',
+  ts_ms: ts,
+  dropped: false,
+  fields: [f('flags', 'SYN'), f('src_port', '51514'), f('dst_port', '443'), f('seq', '1000'), ...(attempt ? [f('attempt', String(attempt))] : [])],
+  layers: [],
+  hex: ''
+});
+
+test('req_mis_010_attempt_marked_event_completes_retransmit_step_under_loss', () => {
+  assert.equal(step('badlink', 1).done([syn(100000), syn(101000, 2)], lossy), true);
+});
+
+test('req_mis_011_first_attempt_alone_does_not_complete_retransmit_step', () => {
+  assert.equal(step('badlink', 1).done([syn(100000)], lossy), false);
+  assert.equal(step('badlink', 1).done([syn(100000, 1)], lossy), false);
+});
+
+test('req_mis_012_duplicate_syn_inference_still_works_for_older_agents', () => {
+  const first = syn(100000);
+  const again = { ...syn(101000), fields: first.fields };
+  assert.equal(step('badlink', 1).done([first, again], lossy), true);
+});
+
+test('req_mis_013_attempt_marked_event_needs_loss_configured', () => {
+  assert.equal(step('badlink', 1).done([syn(100000), syn(101000, 2)], idle), false);
+});

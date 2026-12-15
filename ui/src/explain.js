@@ -1,10 +1,10 @@
 import { KIND_GROUPS, eventMatchesFocus, isDnsReply } from './kinds.js';
 
-const DROPPED = {
+const RETRANSMISSION = {
   simple:
-    'Это письмо потерялось по дороге. Отправитель не получил «расписку» и через несколько секунд отправит его снова. Каждый раз ждёт дольше. Поэтому сеть с потерями кажется такой медленной.',
+    'Это повтор: отправитель не дождался «расписки» и отправил то же письмо ещё раз. Исходное письмо мы видели, а потерялось ли оно по дороге, мы не знаем. Об этом говорит только повтор.',
   detailed:
-    'Пакет потерян (эмуляция netem). Отправитель не получил подтверждение и через таймаут отправит его снова. После каждой неудачи пауза удваивается — поэтому сеть с потерями кажется медленной, а не просто «чуть хуже».'
+    'Повторная отправка того же TCP-сегмента (тот же seq). Перехват видит только то, что отправитель послал снова, потерю он не видит: пакеты, отброшенные netem на исходящей очереди br-lab, до точки захвата не доходят. После каждого повтора пауза удваивается.'
 };
 
 const rules = [
@@ -56,7 +56,9 @@ const rules = [
 
 export function explain(event, level = 'detailed') {
   const pick = (detailed, simple) => (level === 'simple' && simple ? simple : detailed);
-  if (event.dropped) return pick(DROPPED.detailed, DROPPED.simple);
+  if (event.dropped || Number(event.fields?.find((f) => f.name === 'attempt')?.value) > 1) {
+    return pick(RETRANSMISSION.detailed, RETRANSMISSION.simple);
+  }
   if (event.proto === 'DNS') {
     return isDnsReply(event)
       ? pick(
