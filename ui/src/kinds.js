@@ -37,6 +37,8 @@ export const KIND_VALUES = Object.freeze(Object.values(KINDS));
 
 const field = (event, name) => event.fields?.find((f) => f.name === name)?.value;
 
+export const hasMissingKind = (events) => events.some((event) => typeof event?.kind !== 'string');
+
 export const isKind = (event, ...kinds) => kinds.includes(event?.kind);
 
 export const isDnsQuery = (event) => event?.kind === KINDS.DNS_QUERY;

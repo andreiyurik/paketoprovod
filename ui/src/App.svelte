@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
   import { combine } from './pins.js';
-  import { eventMatchesFocus, isTlsData } from './kinds.js';
+  import { eventMatchesFocus, hasMissingKind, isTlsData } from './kinds.js';
   import { explain } from './explain.js';
   import { LAB_ROUTER } from './lab.js';
   import { fieldLabel } from './fieldNames.js';
@@ -260,6 +260,7 @@
   });
 
   const themeLabel = $derived(theme === 'light' ? 'Светлая' : theme === 'dark' ? 'Тёмная' : 'Авто');
+  const agentStale = $derived(hasMissingKind(stream.state.events));
 </script>
 
 <header>
@@ -294,6 +295,10 @@
 
 {#if welcomeOpen}
   <Welcome onclose={() => (welcomeOpen = false)} onmissions={() => (tab = 'missions')} />
+{/if}
+
+{#if agentStale}
+  <p class="agent-stale" role="alert">Агент на роутере устарел: обновите paketod</p>
 {/if}
 
 <main>
