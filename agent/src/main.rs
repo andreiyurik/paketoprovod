@@ -1,6 +1,7 @@
 mod capture;
 mod demo;
 mod history;
+mod kind;
 mod lab;
 mod parse;
 mod portal;

@@ -1,3 +1,4 @@
+use crate::kind::Kind;
 use crate::parse::Event;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -38,11 +39,9 @@ fn field<'a>(event: &'a Event, name: &str) -> Option<&'a str> {
 }
 
 pub fn pin_key(event: &Event) -> Option<(PinClass, String)> {
-    match event.proto {
-        "DHCP" if field(event, "message") == Some("ACK") => {
-            field(event, "client_mac").map(|mac| (PinClass::Dhcp, mac.to_string()))
-        }
-        "DNS"
+    match event.kind {
+        Kind::DhcpAck => field(event, "client_mac").map(|mac| (PinClass::Dhcp, mac.to_string())),
+        Kind::DnsAnswer
             if !event.dropped
                 && field(event, "rcode") == Some("0")
                 && field(event, "answer").is_some() =>
@@ -140,10 +139,11 @@ mod tests {
     use super::*;
     use crate::parse::Field;
 
-    fn event(proto: &'static str, ts_ms: u64, fields: Vec<(&'static str, &str)>) -> Event {
+    fn event(proto: &'static str, kind: Kind, ts_ms: u64, fields: Vec<(&'static str, &str)>) -> Event {
         Event {
             ts_ms,
             proto,
+            kind,
             src: String::new(),
             dst: String::new(),
             label: String::new(),
@@ -167,12 +167,13 @@ mod tests {
     }
 
     fn dhcp_ack(ts_ms: u64, mac: &str) -> Event {
-        event("DHCP", ts_ms, vec![("message", "ACK"), ("client_mac", mac)])
+        event("DHCP", Kind::DhcpAck, ts_ms, vec![("message", "ACK"), ("client_mac", mac)])
     }
 
     fn dns_answer(ts_ms: u64, name: &str) -> Event {
         event(
             "DNS",
+            Kind::DnsAnswer,
             ts_ms,
             vec![("qname", name), ("rcode", "0"), ("answer", "A 1.1.1.1")],
         )
@@ -182,7 +183,7 @@ mod tests {
     fn req_replay_001_late_client_receives_history_in_order() {
         let hub = Hub::new();
         for ts in 1..=5 {
-            hub.publish(&event("ARP", ts, vec![]));
+            hub.publish(&event("ARP", Kind::ArpRequest, ts, vec![]));
         }
         let (history, _rx) = hub.attach();
         let stamps: Vec<u64> = history.iter().map(|j| ts_of(j)).collect();
@@ -206,11 +207,11 @@ mod tests {
     #[test]
     fn req_replay_003_no_duplicates_between_history_and_live() {
         let hub = Hub::new();
-        hub.publish(&event("ARP", 1, vec![]));
-        hub.publish(&event("ARP", 2, vec![]));
+        hub.publish(&event("ARP", Kind::ArpRequest, 1, vec![]));
+        hub.publish(&event("ARP", Kind::ArpRequest, 2, vec![]));
         let (history, mut rx) = hub.attach();
-        hub.publish(&event("ARP", 3, vec![]));
-        hub.publish(&event("ARP", 4, vec![]));
+        hub.publish(&event("ARP", Kind::ArpRequest, 3, vec![]));
+        hub.publish(&event("ARP", Kind::ArpRequest, 4, vec![]));
         let mut stamps: Vec<u64> = history.iter().map(|j| ts_of(j)).collect();
         while let Ok(json) = rx.try_recv() {
             stamps.push(ts_of(&json));
@@ -224,7 +225,7 @@ mod tests {
         hub.publish(&dhcp_ack(1, "aa:aa:aa:aa:aa:aa"));
         hub.publish(&dhcp_ack(2, "aa:aa:aa:aa:aa:aa"));
         for ts in 10..(10 + RING_CAPACITY as u64 * 2) {
-            hub.publish(&event("ARP", ts, vec![]));
+            hub.publish(&event("ARP", Kind::ArpRequest, ts, vec![]));
         }
         let (history, _rx) = hub.attach();
         assert_eq!(ts_of(&history[0]), 2);
@@ -258,9 +259,9 @@ mod tests {
     #[test]
     fn req_replay_006_pin_key_only_for_ack_and_dns_answers() {
         assert!(pin_key(&dhcp_ack(1, "m")).is_some());
-        let offer = event("DHCP", 1, vec![("message", "OFFER"), ("client_mac", "m")]);
+        let offer = event("DHCP", Kind::DhcpOffer, 1, vec![("message", "OFFER"), ("client_mac", "m")]);
         assert!(pin_key(&offer).is_none());
-        let empty = event("DNS", 1, vec![("qname", "a"), ("rcode", "0")]);
+        let empty = event("DNS", Kind::DnsAnswer, 1, vec![("qname", "a"), ("rcode", "0")]);
         assert!(pin_key(&empty).is_none());
         assert!(pin_key(&dns_answer(1, "a")).is_some());
     }

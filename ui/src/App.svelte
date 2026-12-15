@@ -2,6 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
   import { combine } from './pins.js';
+  import { eventMatchesFocus, isTlsData } from './kinds.js';
   import { explain } from './explain.js';
   import { LAB_ROUTER } from './lab.js';
   import { fieldLabel } from './fieldNames.js';
@@ -43,7 +44,7 @@
   const known = $derived(combine(stream.state.pinned, stream.state.events));
 
   const isFocused = (event) =>
-    !!focus && event.proto === focus.proto && event.label.includes(focus.text);
+    eventMatchesFocus(event, focus);
 
   $effect(() => {
     if (theme) document.documentElement.dataset.theme = theme;
@@ -422,7 +423,7 @@
         <p class="alert">⚠️ Пароль виден прямо в пакете. Так его прочитает любой, кто «слушает» сеть: сосед по Wi-Fi, владелец роутера, провайдер.</p>
       {:else if selected.proto === 'TLS' && selected.fields.some((f) => f.name === 'cert_issuer' && f.value.includes('Lab CA'))}
         <p class="alert">🎭 Сертификат подписан учебным центром Lab CA, а не настоящим. Это подмена (MITM): без установленного Lab CA браузер покажет предупреждение.</p>
-      {:else if selected.proto === 'TLS' && selected.fields.some((f) => f.name === 'tls_stage' && f.value === 'data')}
+      {:else if isTlsData(selected)}
         <p class="alert safe">🔒 Содержимое скрыто. Видны только размер и время, а не то, что внутри.</p>
       {/if}
       <dl>

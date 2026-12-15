@@ -1,3 +1,5 @@
+import { isArpReply, isArpRequest, isClientHello, isDhcpAck, isDnsQuery, isServerHello, isTlsData } from './kinds.js';
+
 const field = (event, name) => event.fields?.find((f) => f.name === name)?.value;
 const layerField = (event, layer, name) =>
   event.layers?.find((l) => l.name === layer)?.fields.find((f) => f.name === name)?.value;
@@ -29,14 +31,15 @@ export function classify(event) {
       const message = field(event, 'message');
       if (!message) return null;
       const mac = clip(field(event, 'client_mac'));
-      return message === 'ACK'
+      return isDhcpAck(event)
         ? { kind: 'dhcpAck', key: mac }
         : { kind: 'dhcpOther', key: `${mac}|${clip(message)}` };
     }
     case 'ARP': {
-      const operation = field(event, 'operation');
-      if (operation === 'reply') return { kind: 'arpReply', key: clip(field(event, 'sender_ip')) };
-      if (operation === 'request') return { kind: 'arpRequest', key: clip(event.label) };
+      if (isArpReply(event)) return { kind: 'arpReply', key: clip(field(event, 'sender_ip')) };
+      if (isArpRequest(event)) {
+        return { kind: 'arpRequest', key: clip(`${event.kind}|${field(event, 'sender_ip')}|${field(event, 'target_ip')}`) };
+      }
       return null;
     }
     case 'DNS': {
@@ -44,7 +47,7 @@ export function classify(event) {
       if (event.fields?.some((f) => f.name === 'answer' && f.value.startsWith('A '))) {
         return { kind: 'dnsAnswer', key: qname };
       }
-      return event.label?.endsWith('?') ? { kind: 'dnsQuery', key: qname } : null;
+      return isDnsQuery(event) ? { kind: 'dnsQuery', key: qname } : null;
     }
     case 'ICMP': {
       if (field(event, 'type') !== 'echo request') return null;
@@ -58,12 +61,12 @@ export function classify(event) {
         ? { kind: 'httpPost', key: `${clip(event.src)}>${clip(event.dst)}` }
         : null;
     case 'TLS': {
-      if (event.label?.startsWith('ClientHello')) return { kind: 'clientHello', key: clip(field(event, 'sni')) };
-      if (event.label?.startsWith('ServerHello')) return { kind: 'serverHello', key: clip(field(event, 'tls_version')) };
+      if (isClientHello(event)) return { kind: 'clientHello', key: clip(field(event, 'sni')) };
+      if (isServerHello(event)) return { kind: 'serverHello', key: clip(field(event, 'tls_version')) };
       if (event.fields?.some((f) => f.name === 'cert_issuer')) {
         return { kind: 'certificate', key: clip(field(event, 'cert_issuer')) };
       }
-      if (event.fields?.some((f) => f.name === 'tls_stage' && f.value === 'data')) {
+      if (isTlsData(event)) {
         return { kind: 'tlsDataMax', key: 'max' };
       }
       return null;

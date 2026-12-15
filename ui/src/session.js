@@ -1,7 +1,16 @@
+import { KINDS } from './kinds.js';
+
 const field = (event, name) => event.fields.find((f) => f.name === name)?.value;
 
-const DHCP_STEPS = { DISCOVER: 1, OFFER: 2, REQUEST: 3, ACK: 4 };
-const TCP_STEPS = { SYN: 1, 'SYN+ACK': 2, ACK: 3 };
+const STEPS = {
+  [KINDS.DHCP_DISCOVER]: 1,
+  [KINDS.DHCP_OFFER]: 2,
+  [KINDS.DHCP_REQUEST]: 3,
+  [KINDS.DHCP_ACK]: 4,
+  [KINDS.TCP_SYN]: 1,
+  [KINDS.TCP_SYN_ACK]: 2,
+  [KINDS.TCP_HANDSHAKE_ACK]: 3
+};
 export const STEP_MARKS = ['', '①', '②', '③', '④'];
 
 const PORT_NOTES = { 80: ' · HTTP, открытый текст', 443: ' · HTTPS, зашифровано' };
@@ -30,7 +39,5 @@ export function sessionOf(event) {
 }
 
 export function stepOf(event) {
-  if (event.proto === 'DHCP') return DHCP_STEPS[field(event, 'message')] ?? 0;
-  if (event.proto === 'TCP') return TCP_STEPS[field(event, 'flags')] ?? 0;
-  return 0;
+  return STEPS[event.kind] ?? 0;
 }

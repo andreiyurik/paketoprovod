@@ -2,6 +2,7 @@ use crate::demo::{
     CLIENT_IP, CLIENT_MAC, ROUTER_MAC, SERVER_IP, certificate, client_hello, client_hello_after, ethernet, ipv4,
     post_quantum_key_share, scenario, server_hello_tls12, tcp,
 };
+use crate::kind::Kind;
 use crate::parse::{Event, Parser};
 use crate::reassembly::{MAX_BYTES_PER_DIRECTION, MAX_TRACKED_FLOWS, StreamTable};
 use std::net::Ipv4Addr;
@@ -67,8 +68,10 @@ fn req_reasm_001_client_hello_split_in_two_segments_yields_sni() {
     assert_eq!(field(fragment, "tls_stage"), Some("hello_fragment"));
     assert!(field(fragment, "sni").is_none());
     assert!(!fragment.label.starts_with("ClientHello"));
+    assert_eq!(fragment.kind, Kind::TlsClientHelloFragment);
     let done = events[1].as_ref().unwrap();
     assert_eq!(done.label, "ClientHello → example.org");
+    assert_eq!(done.kind, Kind::TlsClientHello);
     assert_eq!(field(done, "sni"), Some("example.org"));
     assert_eq!(field(done, "tls_version"), Some("TLS 1.3"));
     assert_eq!(field(done, "reassembled"), Some("2"));
@@ -258,12 +261,15 @@ fn req_reasm_011_server_hello_completed_before_certificate_is_emitted() {
         .collect();
     let events = feed(&mut Parser::default(), &frames);
     assert_eq!(field(events[0].as_ref().unwrap(), "tls_stage"), Some("hello_fragment"));
+    assert_eq!(events[0].as_ref().unwrap().kind, Kind::TlsServerHelloFragment);
     let hello = events[1].as_ref().unwrap();
     assert_eq!(hello.label, "ServerHello (TLS 1.2)");
+    assert_eq!(hello.kind, Kind::TlsServerHello);
     assert_eq!(field(hello, "tls_version"), Some("TLS 1.2"));
     assert!(field(hello, "cert_issuer").is_none());
     let cert = events[2].as_ref().unwrap();
     assert_eq!(cert.label, "Certificate: shop.test ← Split Root CA");
+    assert_eq!(cert.kind, Kind::TlsCertificate);
     assert!(!cert.label.starts_with("ServerHello"));
 }
 
@@ -321,6 +327,7 @@ fn req_reasm_016_non_ascii_header_byte_does_not_leave_request_incomplete() {
     let request = b"GET / HTTP/1.1\r\nHost: a.test\r\nX: \xff\r\n\r\n";
     let event = Parser::default().parse(&to_server(80, 1, 0x18, request), 0).unwrap();
     assert!(event.label.ends_with("(открытым текстом)"));
+    assert_eq!(event.kind, Kind::HttpRequest);
     assert_eq!(field(&event, "host"), Some("a.test"));
 }
 

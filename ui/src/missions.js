@@ -1,4 +1,5 @@
 import { PORTAL_URL } from './lab.js';
+import { KINDS, KIND_GROUPS, isClientHello, isDnsQuery, isHttpRequest, isServerHello, isTcpSyn } from './kinds.js';
 
 const field = (event, name) => event.fields.find((f) => f.name === name)?.value;
 const layerField = (event, layer, name) =>
@@ -9,32 +10,32 @@ function findLast(events, predicate) {
   return null;
 }
 
-const dhcpAck = (events) => findLast(events, (e) => e.proto === 'DHCP' && field(e, 'message') === 'ACK');
+const dhcpAck = (events) => findLast(events, (e) => e.kind === KINDS.DHCP_ACK);
 const gatewayIp = (events) => {
   const ack = dhcpAck(events);
   return ack ? field(ack, 'router') : null;
 };
 const arpReplyFrom = (events, ip) =>
-  findLast(events, (e) => e.proto === 'ARP' && field(e, 'operation') === 'reply' && field(e, 'sender_ip') === ip);
+  findLast(events, (e) => e.kind === KINDS.ARP_REPLY && field(e, 'sender_ip') === ip);
 const echoRequest = (events, predicate) =>
-  findLast(events, (e) => e.proto === 'ICMP' && field(e, 'type') === 'echo request' && predicate(layerField(e, 'IPv4', 'dst_ip')));
+  findLast(events, (e) => e.kind === KINDS.ICMP_ECHO_REQUEST && predicate(layerField(e, 'IPv4', 'dst_ip')));
 const internetPing = (events) => echoRequest(events, (ip) => ip && !ip.startsWith('10.') && !ip.startsWith('192.168.'));
 const neighborPing = (events) => {
   const gateway = gatewayIp(events);
   return echoRequest(events, (ip) => ip && ip.startsWith('10.77.0.') && ip !== gateway);
 };
-const dnsQuery = (events) => findLast(events, (e) => e.proto === 'DNS' && e.label.endsWith('?'));
+const dnsQuery = (events) => findLast(events, isDnsQuery);
 const dnsAnswer = (events) =>
-  findLast(events, (e) => e.proto === 'DNS' && e.fields.some((f) => f.name === 'answer' && f.value.startsWith('A ')));
+  findLast(events, (e) => e.kind === KINDS.DNS_ANSWER && e.fields.some((f) => f.name === 'answer' && f.value.startsWith('A ')));
 
 const httpLogin = (events) =>
-  findLast(events, (e) => e.proto === 'HTTP' && field(e, 'method') === 'POST' && !!field(e, 'body'));
+  findLast(events, (e) => isHttpRequest(e) && field(e, 'method') === 'POST' && !!field(e, 'body'));
 const formValue = (event, name) => {
   const body = event && field(event, 'body');
   const pair = body && body.split('&').find((p) => p.startsWith(`${name}=`));
   return pair ? pair.slice(name.length + 1) : null;
 };
-const clientHello = (events) => findLast(events, (e) => e.proto === 'TLS' && e.label.startsWith('ClientHello'));
+const clientHello = (events) => findLast(events, isClientHello);
 const certificate = (events) => findLast(events, (e) => e.proto === 'TLS' && e.fields.some((f) => f.name === 'cert_issuer'));
 const RETRANSMIT_WINDOW_MS = 15000;
 const RECENT_WINDOW_MS = 30000;
@@ -44,7 +45,7 @@ const retransmitted = (events) => {
   return events.some((e) => {
     if (newest - e.ts_ms > RECENT_WINDOW_MS) return false;
     if (e.dropped || field(e, 'attempt')) return true;
-    if (e.proto !== 'TCP' || field(e, 'flags') !== 'SYN') return false;
+    if (!isTcpSyn(e)) return false;
     const key = `${e.src}:${field(e, 'src_port')}:${field(e, 'seq')}`;
     const previous = lastSeen.get(key);
     lastSeen.set(key, e.ts_ms);
@@ -55,9 +56,9 @@ const retransmitted = (events) => {
 const seenValues = (events, predicate, name) => [
   ...new Set(events.filter(predicate).map((e) => field(e, name)).filter(Boolean))
 ];
-const helloNames = (events) => seenValues(events, (e) => e.proto === 'TLS' && e.label.startsWith('ClientHello'), 'sni');
+const helloNames = (events) => seenValues(events, isClientHello, 'sni');
 const negotiatedVersions = (events) =>
-  seenValues(events, (e) => e.proto === 'TLS' && e.label.startsWith('ServerHello'), 'tls_version');
+  seenValues(events, isServerHello, 'tls_version');
 const issuers = (events, only) =>
   seenValues(events, (e) => e.proto === 'TLS' && e.fields.some((f) => f.name === 'cert_issuer'), 'cert_issuer').filter(
     (name) => !only || name.includes(only)
@@ -83,13 +84,13 @@ export const MISSIONS = [
       {
         kind: 'observe',
         text: 'Подключите телефон к Wi-Fi «Beryl-Lab». В демо-режиме всё произойдёт само: дождитесь пакетов.',
-        focus: { proto: 'DHCP', text: 'DISCOVER' },
-        done: (events) => events.some((e) => e.proto === 'DHCP' && field(e, 'message') === 'DISCOVER')
+        focus: { kinds: KIND_GROUPS.dhcpDiscover },
+        done: (events) => events.some((e) => e.kind === KINDS.DHCP_DISCOVER)
       },
       {
         kind: 'text',
         text: 'Какой IP-адрес выдал вам роутер? Посмотрите пакет DHCP ACK.',
-        focus: { proto: 'DHCP', text: 'ACK', field: 'your_ip' },
+        focus: { kinds: KIND_GROUPS.dhcpAck, field: 'your_ip' },
         expected: (events) => dhcpAck(events) && field(dhcpAck(events), 'your_ip'),
         hints: ['Откройте пакет DHCP ACK (шаг ④).', 'Ищите поле your_ip.', 'Адрес начинается с 10.77.0.'],
         why: 'Это ваш адрес в лаборатории. Пока аренда не закончится, он закреплён за вашим устройством.'
@@ -97,7 +98,7 @@ export const MISSIONS = [
       {
         kind: 'text',
         text: 'Какой адрес у шлюза (поле router)? Через него пакеты уходят в интернет.',
-        focus: { proto: 'DHCP', text: 'ACK', field: 'router' },
+        focus: { kinds: KIND_GROUPS.dhcpAck, field: 'router' },
         expected: (events) => gatewayIp(events),
         hints: ['Всё в том же пакете DHCP ACK.', 'Поле router.', 'Обычно это адрес самого роутера, оканчивающийся на .1'],
         why: 'Шлюз — это ворота из вашей сети во внешний мир. Всё, что адресовано не соседям, устройство отдаёт шлюзу.'
@@ -105,7 +106,7 @@ export const MISSIONS = [
       {
         kind: 'text',
         text: 'Какой DNS-сервер назначен (поле dns_servers)?',
-        focus: { proto: 'DHCP', text: 'ACK', field: 'dns_servers' },
+        focus: { kinds: KIND_GROUPS.dhcpAck, field: 'dns_servers' },
         expected: (events) => dhcpAck(events) && field(dhcpAck(events), 'dns_servers'),
         hints: ['Поле dns_servers в пакете DHCP ACK.', 'Это тоже адрес из вашей сети.'],
         why: 'DNS — телефонная книга: по имени сайта находит его адрес. Здесь роутер сам выступает «справочной» и пересылает вопросы дальше.'
@@ -113,7 +114,7 @@ export const MISSIONS = [
       {
         kind: 'choice',
         text: 'На сколько выдан адрес (lease_time)?',
-        focus: { proto: 'DHCP', text: 'ACK', field: 'lease_time' },
+        focus: { kinds: KIND_GROUPS.dhcpAck, field: 'lease_time' },
         options: () => ['1 час', '1 день', 'навсегда'],
         correct: (events) => {
           const ack = dhcpAck(events);
@@ -140,16 +141,16 @@ export const MISSIONS = [
       {
         kind: 'observe',
         text: 'Устройство спрашивает «чей MAC у шлюза?». Дождитесь ARP-запроса про адрес шлюза.',
-        focus: { proto: 'ARP', text: 'Who has' },
+        focus: { kinds: KIND_GROUPS.arpRequest },
         done: (events) => {
           const gateway = gatewayIp(events);
-          return !!gateway && events.some((e) => e.proto === 'ARP' && e.label.includes(`Who has ${gateway}?`));
+          return !!gateway && events.some((e) => e.kind === KINDS.ARP_REQUEST && field(e, 'target_ip') === gateway);
         }
       },
       {
         kind: 'text',
         text: 'Найдите ARP-ответ шлюза. Какой у него MAC-адрес?',
-        focus: { proto: 'ARP', text: 'is at', field: 'sender_mac' },
+        focus: { kinds: KIND_GROUPS.arpReply, field: 'sender_mac' },
         expected: (events) => {
           const reply = arpReplyFrom(events, gatewayIp(events));
           return reply && field(reply, 'sender_mac');
@@ -160,13 +161,13 @@ export const MISSIONS = [
       {
         kind: 'observe',
         text: 'Теперь устройство «пингует» сайт в интернете. Дождитесь Echo request на внешний адрес.',
-        focus: { proto: 'ICMP', text: 'Echo request' },
+        focus: { kinds: KIND_GROUPS.echoRequest },
         done: (events) => !!internetPing(events)
       },
       {
         kind: 'choice',
         text: 'Откройте этот пинг и посмотрите слои. На какой MAC физически отправлен пакет, хотя IP-адрес назначения в интернете?',
-        focus: { proto: 'ICMP', text: 'Echo request' },
+        focus: { kinds: KIND_GROUPS.echoRequest },
         options: (events) => {
           const gateway = arpReplyFrom(events, gatewayIp(events));
           const neighbor = neighborPing(events);
@@ -184,13 +185,13 @@ export const MISSIONS = [
       {
         kind: 'observe',
         text: 'А теперь пинг соседа по сети. Дождитесь Echo request на адрес 10.77.0.x.',
-        focus: { proto: 'ICMP', text: 'Echo request' },
+        focus: { kinds: KIND_GROUPS.echoRequest },
         done: (events) => !!neighborPing(events)
       },
       {
         kind: 'choice',
         text: 'На какой MAC ушёл пинг соседа?',
-        focus: { proto: 'ICMP', text: 'Echo request' },
+        focus: { kinds: KIND_GROUPS.echoRequest },
         options: (events) => {
           const gateway = arpReplyFrom(events, gatewayIp(events));
           const neighbor = neighborPing(events);
@@ -222,13 +223,13 @@ export const MISSIONS = [
       {
         kind: 'observe',
         text: 'Откройте любой сайт. Дождитесь DNS-запроса.',
-        focus: { proto: 'DNS', text: '?' },
+        focus: { kinds: KIND_GROUPS.dnsQuery },
         done: (events) => !!dnsQuery(events)
       },
       {
         kind: 'text',
         text: 'Какое имя сайта запрашивало устройство?',
-        focus: { proto: 'DNS', text: '?', field: 'qname' },
+        focus: { kinds: KIND_GROUPS.dnsQuery, field: 'qname' },
         expected: (events) => dnsQuery(events) && field(dnsQuery(events), 'qname'),
         hints: ['Откройте DNS-запрос.', 'Поле qname.'],
         why: 'Имя сайта передано открытым текстом. Это видно, даже если сам сайт работает по HTTPS.'
@@ -236,7 +237,7 @@ export const MISSIONS = [
       {
         kind: 'text',
         text: 'Какой IP-адрес вернула «справочная»?',
-        focus: { proto: 'DNS', text: '→', field: 'answer' },
+        focus: { kinds: KIND_GROUPS.dnsAnswer, field: 'answer' },
         expected: (events) => {
           const answer = dnsAnswer(events);
           const record = answer && answer.fields.find((f) => f.name === 'answer' && f.value.startsWith('A '));
@@ -248,7 +249,7 @@ export const MISSIONS = [
       {
         kind: 'choice',
         text: 'Кто мог бы прочитать этот DNS-запрос?',
-        focus: { proto: 'DNS', text: '?' },
+        focus: { kinds: KIND_GROUPS.dnsQuery },
         options: () => [
           'Только роутер',
           'Любой, кто видит трафик сети: роутер, провайдер, владелец Wi-Fi',
@@ -276,13 +277,13 @@ export const MISSIONS = [
         kind: 'observe',
         text: `С телефона в Wi-Fi Beryl-Lab откройте учебную страницу ${PORTAL_URL} (именно http, не https), придумайте логин и пароль (настоящие нельзя!) и нажмите «Войти». В демо форма отправится сама. Дождитесь пакета HTTP POST.`,
         hints: [`Адрес страницы: ${PORTAL_URL}`,'Если браузер сам переходит на https, допишите http:// вручную.'],
-        focus: { proto: 'HTTP', text: 'POST' },
+        focus: { kinds: KIND_GROUPS.httpPost },
         done: (events) => !!httpLogin(events)
       },
       {
         kind: 'text',
         text: 'Какое имя пользователя ввёл человек? Найдите его в теле запроса (body).',
-        focus: { proto: 'HTTP', text: 'POST', field: 'body' },
+        focus: { kinds: KIND_GROUPS.httpPost, field: 'body' },
         expected: (events) => formValue(httpLogin(events), 'user'),
         hints: ['Откройте пакет HTTP POST.', 'Поле body содержит пары имя=значение.', 'Ищите user=…'],
         why: 'Вы прочитали это, просто глядя на сеть. Никакого взлома не потребовалось.'
@@ -290,7 +291,7 @@ export const MISSIONS = [
       {
         kind: 'text',
         text: 'А какой у него пароль?',
-        focus: { proto: 'HTTP', text: 'POST', field: 'body' },
+        focus: { kinds: KIND_GROUPS.httpPost, field: 'body' },
         expected: (events) => formValue(httpLogin(events), 'password'),
         hints: ['Тот же пакет, поле body.', 'Ищите password=…'],
         why: 'Пароль лежит открытым текстом. Поэтому нельзя вводить пароли на сайтах с HTTP, особенно в общем Wi-Fi.'
@@ -298,7 +299,7 @@ export const MISSIONS = [
       {
         kind: 'choice',
         text: 'Кто на пути мог бы прочитать этот пароль?',
-        focus: { proto: 'HTTP', text: 'POST' },
+        focus: { kinds: KIND_GROUPS.httpPost },
         options: () => [
           'Только сам сайт',
           'Любой, кто видит трафик: роутер, провайдер, сосед по Wi-Fi',
@@ -325,13 +326,13 @@ export const MISSIONS = [
       {
         kind: 'observe',
         text: 'Откройте сайт по HTTPS. Дождитесь пакета TLS ClientHello.',
-        focus: { proto: 'TLS', text: 'ClientHello' },
+        focus: { kinds: KIND_GROUPS.clientHello },
         done: (events) => !!clientHello(events)
       },
       {
         kind: 'text',
         text: 'Какой сайт открывает телефон? Имя видно открытым текстом в поле sni.',
-        focus: { proto: 'TLS', text: 'ClientHello', field: 'sni' },
+        focus: { kinds: KIND_GROUPS.clientHello, field: 'sni' },
         expected: (events) => helloNames(events),
         hints: ['Откройте пакет ClientHello.', 'Поле sni.'],
         why: 'Даже при HTTPS наблюдатель знает, какие сайты вы посещаете (но не какие страницы и что на них).'
@@ -339,7 +340,7 @@ export const MISSIONS = [
       {
         kind: 'text',
         text: 'Какая версия TLS согласована? Посмотрите ServerHello.',
-        focus: { proto: 'TLS', text: 'ServerHello', field: 'tls_version' },
+        focus: { kinds: KIND_GROUPS.serverHello, field: 'tls_version' },
         expected: (events) => negotiatedVersions(events),
         hints: ['Откройте пакет ServerHello.', 'Поле tls_version.'],
         why: 'Чем новее версия, тем меньше открытых данных и тем надёжнее шифры.'
@@ -347,7 +348,7 @@ export const MISSIONS = [
       {
         kind: 'choice',
         text: 'Откройте пакет Application Data и слой TLS. Что вы видите в ASCII-столбце?',
-        focus: { proto: 'TLS', text: 'Application Data' },
+        focus: { kinds: KIND_GROUPS.tlsData },
         options: () => [
           'Читаемый текст страницы',
           'Случайную кашу из байтов: содержимое зашифровано',
@@ -360,10 +361,10 @@ export const MISSIONS = [
       {
         kind: 'text',
         text: 'Сколько байт зашифрованных данных в самом большом пакете Application Data?',
-        focus: { proto: 'TLS', text: 'Application Data', field: 'encrypted_bytes' },
+        focus: { kinds: KIND_GROUPS.tlsData, field: 'encrypted_bytes' },
         expected: (events) => {
           const sizes = events
-            .filter((e) => e.proto === 'TLS' && e.fields.some((f) => f.name === 'tls_stage' && f.value === 'data'))
+            .filter((e) => e.kind === KINDS.TLS_APPLICATION_DATA)
             .map((e) => Number(field(e, 'encrypted_bytes')));
           return sizes.length ? String(Math.max(...sizes)) : null;
         },
@@ -447,13 +448,13 @@ export const MISSIONS = [
       {
         kind: 'observe',
         text: 'Откройте сайт по HTTPS. Дождитесь пакета TLS Certificate (в TLS 1.2 он передаётся открыто).',
-        focus: { proto: 'TLS', text: 'Certificate' },
+        focus: { kinds: KIND_GROUPS.certificate },
         done: (events) => !!certificate(events)
       },
       {
         kind: 'text',
         text: 'Кто выдал сертификат этому сайту? Посмотрите поле cert_issuer.',
-        focus: { proto: 'TLS', text: 'Certificate', field: 'cert_issuer' },
+        focus: { kinds: KIND_GROUPS.certificate, field: 'cert_issuer' },
         expected: (events) => issuers(events),
         hints: ['Откройте пакет TLS Certificate.', 'Поле cert_issuer.'],
         why: 'Это «паспортный стол», подписавший паспорт сайта. Ваше устройство доверяет ему заранее.'
@@ -461,7 +462,7 @@ export const MISSIONS = [
       {
         kind: 'observe',
         text: 'Вкладка «Лаборатория»: включите режим «Расшифровка» (только для своего устройства!) и дождитесь нового сертификата.',
-        focus: { proto: 'TLS', text: 'Certificate' },
+        focus: { kinds: KIND_GROUPS.certificate },
         recent: true,
         done: (events, lab) => {
           const cert = certificate(events);
@@ -471,7 +472,7 @@ export const MISSIONS = [
       {
         kind: 'text',
         text: 'Кто теперь указан в cert_issuer?',
-        focus: { proto: 'TLS', text: 'Certificate', field: 'cert_issuer' },
+        focus: { kinds: KIND_GROUPS.certificate, field: 'cert_issuer' },
         expected: (events) => issuers(events, 'Lab CA'),
         hints: ['Откройте самый свежий пакет Certificate.', 'Поле cert_issuer изменилось.'],
         why: 'Сайт тот же, а «паспортный стол» другой: паспорт подписал наш учебный центр. Сертификат подменён.'
