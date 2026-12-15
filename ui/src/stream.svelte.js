@@ -1,16 +1,27 @@
 import { createPins } from './pins.js';
+import { sessionAuth, describeFailure } from './auth.js';
 
 const MAX_EVENTS = 600;
 let sequence = 0;
 
-async function call(path, body) {
+const auth = sessionAuth();
+
+class CallError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function call(path, body, post = body !== undefined) {
   const response = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { 'content-type': 'application/json' },
+    method: post ? 'POST' : 'GET',
+    headers: auth.headers({ 'content-type': 'application/json' }),
     body: body === undefined ? undefined : JSON.stringify(body)
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? response.statusText);
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new CallError(describeFailure(response.status, data.error ?? response.statusText), response.status);
   return data;
 }
 
@@ -20,7 +31,8 @@ export function createStream() {
     pinned: [],
     connected: false,
     paused: false,
-    lab: { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 }, simulated: false, control: false, proxy: 'none', degraded: false, chaos_unknown: false, control_error: null },
+    lab: { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 }, simulated: false, control: false, proxy: 'none', degraded: false, chaos_unknown: false, control_error: null, auth_required: false },
+    hasToken: auth.get() !== '',
     error: ''
   });
   const pins = createPins();
@@ -37,11 +49,38 @@ export function createStream() {
 
   async function apply(path, body) {
     try {
-      state.lab = await call(path, body);
+      state.lab = await call(path, body, true);
       state.error = '';
     } catch (err) {
+      if (err.status === 401) {
+        auth.forget();
+        state.hasToken = false;
+      }
       state.error = err.message;
     }
+  }
+
+  async function login(token) {
+    const previous = auth.get();
+    if (!auth.save(token.trim())) {
+      state.error = 'Браузер не даёт сохранить пароль в этой вкладке';
+      return;
+    }
+    try {
+      await call('/api/auth/check', {}, true);
+      state.hasToken = true;
+      state.error = '';
+    } catch (err) {
+      previous ? auth.save(previous) : auth.forget();
+      state.hasToken = previous !== '';
+      state.error = err.message;
+    }
+  }
+
+  function logout() {
+    auth.forget();
+    state.hasToken = false;
+    state.error = '';
   }
 
   function connect() {
@@ -78,6 +117,8 @@ export function createStream() {
       pins.clear();
       state.pinned = [];
     },
+    login,
+    logout,
     setChaos: (chaos) => apply('/api/chaos', chaos),
     setMode: (mode, confirm = false) => apply('/api/mode', { mode, confirm }),
     close: () => {

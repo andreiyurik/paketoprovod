@@ -23,6 +23,15 @@
   let timer;
   let confirming = $state(false);
   let agreed = $state(false);
+  let password = $state('');
+  const locked = $derived(lab.auth_required && !stream.state.hasToken);
+  const blocked = $derived(!lab.control || locked);
+
+  async function submitPassword(event) {
+    event.preventDefault();
+    await stream.login(password);
+    password = '';
+  }
 
   function chooseMode(mode) {
     if (mode === 'mitm' && lab.mode !== 'mitm') {
@@ -65,11 +74,26 @@
     <p class="badge warn">Управление выключено. Запустите агент с <code>--control</code>.</p>
   {/if}
 
+  {#if lab.auth_required && lab.control}
+    {#if stream.state.hasToken}
+      <p class="badge">Пароль учителя принят <button onclick={() => stream.logout()}>Выйти</button></p>
+    {:else}
+      <form class="teacher" onsubmit={submitPassword}>
+        <label>
+          Пароль учителя
+          <input type="password" autocomplete="off" bind:value={password} />
+        </label>
+        <button disabled={!password.trim()}>Войти</button>
+        <small>Без пароля всё можно смотреть и проходить миссии, но режимы и порчу сети включает учитель. Пароль лежит на роутере в файле /mnt/lab/api_token. Миссиям с «хаосом» или расшифровкой попросите помощи у учителя.</small>
+      </form>
+    {/if}
+  {/if}
+
   <h3>Режим лаборатории</h3>
   <div class="segmented">
     {#each MODES as [mode, title]}
       <span class="seg">
-        <button class:active={lab.mode === mode} disabled={!lab.control} onclick={() => chooseMode(mode)}>{title}</button>
+        <button class:active={lab.mode === mode} disabled={blocked} onclick={() => chooseMode(mode)}>{title}</button>
         <Help term="mode_{mode}" />
       </span>
     {/each}
@@ -102,21 +126,21 @@
   <h3>Испортить сеть</h3>
   <div class="presets">
     {#each PRESETS as p}
-      <button disabled={!lab.control} onclick={() => preset(p)}>{p.name}</button>
+      <button disabled={blocked} onclick={() => preset(p)}>{p.name}</button>
     {/each}
   </div>
 
   <label>
     <span class="slider-head">Задержка <Help term="delay" /><output>{delay} мс</output></span>
-    <input type="range" min="0" max="1000" step="10" bind:value={delay} oninput={send} disabled={!lab.control} />
+    <input type="range" min="0" max="1000" step="10" bind:value={delay} oninput={send} disabled={blocked} />
   </label>
   <label>
     <span class="slider-head">Джиттер <Help term="jitter" /><output>±{jitter} мс</output></span>
-    <input type="range" min="0" max="300" step="5" bind:value={jitter} oninput={send} disabled={!lab.control} />
+    <input type="range" min="0" max="300" step="5" bind:value={jitter} oninput={send} disabled={blocked} />
   </label>
   <label>
     <span class="slider-head">Потери <Help term="loss" /><output>{loss} %</output></span>
-    <input type="range" min="0" max="30" step="1" bind:value={loss} oninput={send} disabled={!lab.control} />
+    <input type="range" min="0" max="30" step="1" bind:value={loss} oninput={send} disabled={blocked} />
   </label>
 
   {#if stream.state.error}
