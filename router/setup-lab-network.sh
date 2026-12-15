@@ -5,7 +5,8 @@ LAB_SUBNET_IP="10.77.0.1"
 LAB_NETMASK="255.255.255.0"
 LAB_SSID="${1:-Beryl-Lab}"
 LAB_KEY="${2:-paketoprovod123}"
-LAB_TOKEN_FILE="${LAB_TOKEN_FILE:-/mnt/lab/api_token}"
+LAB_TOKEN_FILE="${LAB_TOKEN_FILE:-/etc/paketoprovod/api_token}"
+LAB_OLD_TOKEN_FILE="${LAB_OLD_TOKEN_FILE:-/mnt/lab/api_token}"
 
 disable_flow_offloading() {
     uci set firewall.@defaults[0].flow_offloading='0'
@@ -106,13 +107,32 @@ configure_lab_wifi_ap() {
     uci commit wireless
 }
 
+file_mode() {
+    ls -ld "$1" | cut -c1-10
+}
+
+warn_unless_private() {
+    [ "$(file_mode "$1")" = "$2" ] || echo "WARNING: $1 is not $2 (found $(file_mode "$1")); the teacher password may be readable by others" >&2
+}
+
 ensure_teacher_token() {
+    token_dir="$(dirname "$LAB_TOKEN_FILE")"
+    mkdir -p "$token_dir"
+    chmod 700 "$token_dir"
+    if [ ! -s "$LAB_TOKEN_FILE" ] && [ -s "$LAB_OLD_TOKEN_FILE" ]; then
+        (umask 077; cat "$LAB_OLD_TOKEN_FILE" > "$LAB_TOKEN_FILE") && rm -f "$LAB_OLD_TOKEN_FILE"
+        echo "Teacher password moved from $LAB_OLD_TOKEN_FILE to $LAB_TOKEN_FILE"
+    fi
+    if [ "${LAB_ROTATE_TOKEN:-0}" = "1" ]; then
+        rm -f "$LAB_TOKEN_FILE"
+    fi
     if [ -s "$LAB_TOKEN_FILE" ]; then
         chmod 600 "$LAB_TOKEN_FILE"
+        warn_unless_private "$token_dir" drwx------
+        warn_unless_private "$LAB_TOKEN_FILE" -rw-------
         echo "Teacher password already exists: cat $LAB_TOKEN_FILE"
         return 0
     fi
-    mkdir -p "$(dirname "$LAB_TOKEN_FILE")"
     (
         umask 077
         tr -dc 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789' < /dev/urandom | head -c 16 > "$LAB_TOKEN_FILE.new"
@@ -125,6 +145,8 @@ ensure_teacher_token() {
     fi
     chmod 600 "$LAB_TOKEN_FILE.new"
     mv "$LAB_TOKEN_FILE.new" "$LAB_TOKEN_FILE"
+    warn_unless_private "$token_dir" drwx------
+    warn_unless_private "$LAB_TOKEN_FILE" -rw-------
     echo "Teacher password created. Read it on the router: cat $LAB_TOKEN_FILE"
 }
 
