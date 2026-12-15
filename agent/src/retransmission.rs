@@ -1,6 +1,6 @@
 use crate::parse::{Event, Field};
 use crate::reassembly::FlowKey;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub const MAX_TRACKED_SEGMENTS: usize = 512;
 pub const RETRANSMISSION_WINDOW_MS: u64 = 60_000;
@@ -22,13 +22,14 @@ struct SegmentKey {
 struct Sighting {
     count: u32,
     first_ms: u64,
-    used_tick: u64,
+    stamp: u64,
 }
 
 #[derive(Default)]
 pub struct RetransmissionTable {
     segments: HashMap<SegmentKey, Sighting>,
-    tick: u64,
+    arrivals: VecDeque<(SegmentKey, u64)>,
+    stamp: u64,
 }
 
 impl RetransmissionTable {
@@ -37,14 +38,26 @@ impl RetransmissionTable {
         self.segments.len()
     }
 
-    pub fn observe(&mut self, flow: FlowKey, seq: u32, flags: u8, payload_len: usize, ts_ms: u64) -> Option<u32> {
+    #[cfg(test)]
+    pub fn queued(&self) -> usize {
+        self.arrivals.len()
+    }
+
+    pub fn observe(
+        &mut self,
+        flow: FlowKey,
+        seq: u32,
+        flags: u8,
+        payload_len: usize,
+        ts_ms: u64,
+        may_create: bool,
+    ) -> Option<u32> {
         let control = flags & (FLAG_SYN | FLAG_FIN);
         let tracked = flags & FLAG_RST == 0
             && (control != 0 || payload_len >= MIN_TRACKED_PAYLOAD_BYTES);
         if !tracked {
             return None;
         }
-        self.tick = self.tick.wrapping_add(1);
         let key = SegmentKey {
             flow,
             seq,
@@ -52,37 +65,42 @@ impl RetransmissionTable {
             control,
         };
         if let Some(sighting) = self.segments.get_mut(&key) {
-            sighting.used_tick = self.tick;
             if ts_ms.saturating_sub(sighting.first_ms) <= RETRANSMISSION_WINDOW_MS {
                 sighting.count = sighting.count.saturating_add(1);
                 return Some(sighting.count);
             }
-            sighting.count = 1;
-            sighting.first_ms = ts_ms;
-            return None;
+            self.segments.remove(&key);
         }
-        if self.segments.len() >= MAX_TRACKED_SEGMENTS {
-            self.make_room(ts_ms);
+        if may_create {
+            self.insert(key, ts_ms);
         }
+        None
+    }
+
+    fn insert(&mut self, key: SegmentKey, ts_ms: u64) {
+        while self.segments.len() >= MAX_TRACKED_SEGMENTS {
+            let Some((oldest, stamp)) = self.arrivals.pop_front() else {
+                self.segments.clear();
+                break;
+            };
+            if self.segments.get(&oldest).is_some_and(|s| s.stamp == stamp) {
+                self.segments.remove(&oldest);
+            }
+        }
+        self.stamp = self.stamp.wrapping_add(1);
         self.segments.insert(
             key,
             Sighting {
                 count: 1,
                 first_ms: ts_ms,
-                used_tick: self.tick,
+                stamp: self.stamp,
             },
         );
-        None
-    }
-
-    fn make_room(&mut self, ts_ms: u64) {
-        self.segments
-            .retain(|_, s| ts_ms.saturating_sub(s.first_ms) <= RETRANSMISSION_WINDOW_MS);
-        if self.segments.len() < MAX_TRACKED_SEGMENTS {
-            return;
-        }
-        if let Some(oldest) = self.segments.iter().min_by_key(|(_, s)| s.used_tick).map(|(k, _)| *k) {
-            self.segments.remove(&oldest);
+        self.arrivals.push_back((key, self.stamp));
+        if self.arrivals.len() > MAX_TRACKED_SEGMENTS * 2 {
+            let live = &self.segments;
+            self.arrivals
+                .retain(|(k, stamp)| live.get(k).is_some_and(|s| s.stamp == *stamp));
         }
     }
 }
@@ -93,4 +111,8 @@ pub fn mark_retransmission(event: &mut Event, attempt: u32) {
         value: attempt.to_string(),
     });
     event.label = format!("{} (повтор {})", event.label, attempt.saturating_sub(1));
+}
+
+pub fn is_retransmittable(event: &Event) -> bool {
+    matches!(event.proto, "TCP" | "HTTP" | "TLS")
 }

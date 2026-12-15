@@ -1,5 +1,5 @@
 import { PORTAL_URL } from './lab.js';
-import { KINDS, KIND_GROUPS, isClientHello, isDnsQuery, isHttpRequest, isServerHello, isTcpSyn } from './kinds.js';
+import { KINDS, KIND_GROUPS, isClientHello, isDnsQuery, isHttpRequest, isRetransmission, isServerHello, isTcpSyn } from './kinds.js';
 
 const field = (event, name) => event.fields.find((f) => f.name === name)?.value;
 const layerField = (event, layer, name) =>
@@ -44,7 +44,7 @@ const retransmitted = (events) => {
   const newest = events.length ? events[events.length - 1].ts_ms : 0;
   return events.some((e) => {
     if (newest - e.ts_ms > RECENT_WINDOW_MS) return false;
-    if (e.dropped || Number(field(e, 'attempt')) > 1) return true;
+    if (isRetransmission(e)) return true;
     if (!isTcpSyn(e) || field(e, 'flags') !== 'SYN') return false;
     const key = `${e.src}:${field(e, 'src_port')}:${field(e, 'seq')}`;
     const previous = lastSeen.get(key);
@@ -394,8 +394,9 @@ export const MISSIONS = [
       },
       {
         kind: 'observe',
-        text: 'Подождите: на диаграмме должны появиться потерянные пакеты (красный пунктир) и повторные отправки.',
+        text: 'Подождите: на диаграмме появятся повторные отправки (красный пунктир, подпись «повтор N»). Это телефон повторяет своё письмо, потому что ответ роутера потерялся по дороге. Сам потерянный пакет не виден.',
         focus: null,
+        hints: ['Ищите стрелки с пунктиром и подписью «повтор 1», «повтор 2».', 'Если долго нет повторов, подождите ещё: при 5 % потерь они бывают не в каждом рукопожатии.'],
         recent: true,
         done: (events, lab) => !!lab && lab.chaos.loss >= 5 && retransmitted(events)
       },

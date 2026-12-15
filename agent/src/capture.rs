@@ -2,7 +2,7 @@ use crate::demo;
 use crate::history::Hub;
 use crate::lab::SharedLab;
 use crate::parse::Parser;
-use crate::retransmission::mark_retransmission;
+use crate::retransmission::{is_retransmittable, mark_retransmission};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
@@ -151,7 +151,7 @@ pub fn run_demo(hub: Hub, lab: SharedLab) -> io::Result<()> {
                     mark_retransmission(&mut shown, attempt as u32);
                 }
                 hub.publish(&shown);
-                let sender_gets_no_answer = chaos.loss > 0 && rng.percent() < chaos.loss;
+                let sender_gets_no_answer = is_retransmittable(&event) && chaos.loss > 0 && rng.percent() < chaos.loss;
                 if !sender_gets_no_answer {
                     break;
                 }

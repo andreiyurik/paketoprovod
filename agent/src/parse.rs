@@ -1091,6 +1091,20 @@ fn continuation_event(kind: &'static str, base: Vec<Field>, key: FlowKey, (src, 
     }
 }
 
+fn retransmitted_continuation(l4: &[u8], src_ip: Ipv4Addr, dst_ip: Ipv4Addr, ts_ms: u64) -> Option<Event> {
+    let sport = u16_at(l4, 0)?;
+    let dport = u16_at(l4, 2)?;
+    let base = vec![
+        field("src_port", sport),
+        field("dst_port", dport),
+        field("seq", u32_at(l4, 4)?),
+        field("ack", u32_at(l4, 8)?),
+    ];
+    let key = (src_ip, sport, dst_ip, dport);
+    let (src, dst) = (src_ip.to_string(), dst_ip.to_string());
+    Some(continuation_event("TLS/HTTP", base, key, (&src, &dst), ts_ms))
+}
+
 impl Parser {
     pub fn parse(&mut self, frame: &[u8], ts_ms: u64) -> Option<Event> {
         let mut event = self.parse_frame(frame, ts_ms)?;
@@ -1201,15 +1215,24 @@ impl Parser {
         dst_ip: Ipv4Addr,
         ts_ms: u64,
     ) -> Option<Event> {
-        let attempt = self.observe_tcp_segment(l4, src_ip, dst_ip, ts_ms);
-        let mut event = self.parse_tcp_segment(l4, src_ip, dst_ip, ts_ms)?;
-        if let Some(attempt) = attempt {
-            mark_retransmission(&mut event, attempt);
-        }
+        let event = self.parse_tcp_segment(l4, src_ip, dst_ip, ts_ms);
+        let attempt = self.observe_tcp_segment(l4, src_ip, dst_ip, ts_ms, event.is_some());
+        let Some(attempt) = attempt else {
+            return event;
+        };
+        let mut event = event.or_else(|| retransmitted_continuation(l4, src_ip, dst_ip, ts_ms))?;
+        mark_retransmission(&mut event, attempt);
         Some(event)
     }
 
-    fn observe_tcp_segment(&mut self, l4: &[u8], src_ip: Ipv4Addr, dst_ip: Ipv4Addr, ts_ms: u64) -> Option<u32> {
+    fn observe_tcp_segment(
+        &mut self,
+        l4: &[u8],
+        src_ip: Ipv4Addr,
+        dst_ip: Ipv4Addr,
+        ts_ms: u64,
+        produced_event: bool,
+    ) -> Option<u32> {
         let sport = u16_at(l4, 0)?;
         let dport = u16_at(l4, 2)?;
         let seq = u32_at(l4, 4)?;
@@ -1217,7 +1240,7 @@ impl Parser {
         let flags = *l4.get(13)?;
         let payload_len = l4.len().saturating_sub(data_offset);
         self.retransmissions
-            .observe((src_ip, sport, dst_ip, dport), seq, flags, payload_len, ts_ms)
+            .observe((src_ip, sport, dst_ip, dport), seq, flags, payload_len, ts_ms, produced_event)
     }
 
     fn parse_tcp_segment(

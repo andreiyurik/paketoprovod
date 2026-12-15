@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { createStream } from './stream.svelte.js';
   import { combine } from './pins.js';
-  import { eventMatchesFocus, hasMissingKind, isTlsData } from './kinds.js';
+  import { eventMatchesFocus, hasMissingKind, isRetransmission, isTlsData } from './kinds.js';
   import { explain } from './explain.js';
   import { LAB_ROUTER } from './lab.js';
   import { fieldLabel } from './fieldNames.js';
@@ -345,13 +345,13 @@
             {@const event = item.event}
             {@const y = item.y + 22}
             {@const x1 = columnX(event.from)}
-            {@const retx = event.dropped || Number(event.fields.find((f) => f.name === 'attempt')?.value) > 1}
-            {@const x2 = event.dropped ? x1 + (columnX(event.to) - x1) * 0.6 : columnX(event.to)}
+            {@const retx = isRetransmission(event)}
+            {@const x2 = columnX(event.to)}
             {@const text = labelOf(event, item.step, x1, x2)}
             <g
               class="packet"
               class:active={selected?.id === event.id}
-              class:dropped={retx}
+              class:retransmitted={retx}
               class:focus={isFocused(event)}
               role="button"
               tabindex="0"
@@ -370,10 +370,7 @@
                 style="stroke:{retx ? 'var(--c-drop)' : color(event.proto)}"
                 stroke-width="2.5"
                 pathLength={retx ? undefined : 1}
-                marker-end={event.dropped ? undefined : `url(#arrow-${event.proto})`} />
-              {#if event.dropped}
-                <text x={x2 + (x2 >= x1 ? 10 : -10)} y={y + 5} text-anchor="middle" class="cross">✕</text>
-              {/if}
+                marker-end={`url(#arrow-${event.proto})`} />
               <text
                 x={text.x}
                 y={y - 7}
@@ -416,8 +413,8 @@
           <button onclick={() => (tab = 'missions')}>К заданию</button>
         </div>
       {/if}
-      <h2 style="color:{selected.dropped ? 'var(--c-drop)' : color(selected.proto)}">
-        {selected.proto}{selected.dropped ? ' · потерян' : ''}
+      <h2 style="color:{isRetransmission(selected) ? 'var(--c-drop)' : color(selected.proto)}">
+        {selected.proto}{isRetransmission(selected) ? ' · повтор' : ''}
         <Help term={selected.proto} />
       </h2>
       <p class="label">{selected.label}</p>
