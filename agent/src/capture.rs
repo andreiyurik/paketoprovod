@@ -1,7 +1,8 @@
 use crate::demo;
 use crate::history::Hub;
 use crate::lab::SharedLab;
-use crate::parse::{Field, Parser};
+use crate::parse::Parser;
+use crate::retransmission::mark_retransmission;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
@@ -147,16 +148,11 @@ pub fn run_demo(hub: Hub, lab: SharedLab) -> io::Result<()> {
                 let mut shown = event.clone();
                 shown.ts_ms = now_ms();
                 if attempt > 1 {
-                    shown.fields.push(Field {
-                        name: "attempt",
-                        value: attempt.to_string(),
-                    });
-                    shown.label = format!("{} (повтор {})", shown.label, attempt - 1);
+                    mark_retransmission(&mut shown, attempt as u32);
                 }
-                let lost = chaos.loss > 0 && rng.percent() < chaos.loss;
-                shown.dropped = lost;
                 hub.publish(&shown);
-                if !lost {
+                let sender_gets_no_answer = chaos.loss > 0 && rng.percent() < chaos.loss;
+                if !sender_gets_no_answer {
                     break;
                 }
                 sleep(Duration::from_millis(RETRANSMIT_BASE_MS << (attempt - 1)));

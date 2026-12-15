@@ -1,5 +1,6 @@
 use crate::kind::Kind;
 use crate::reassembly::{Buffered, FlowKey, StreamTable};
+use crate::retransmission::{RetransmissionTable, mark_retransmission};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -37,6 +38,14 @@ pub struct Event {
 pub struct Parser {
     awaiting_final_ack: HashSet<FlowKey>,
     streams: StreamTable,
+    retransmissions: RetransmissionTable,
+}
+
+impl Parser {
+    #[cfg(test)]
+    pub fn tracked_retransmission_segments(&self) -> usize {
+        self.retransmissions.len()
+    }
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -1186,6 +1195,32 @@ impl Parser {
     }
 
     fn parse_tcp(
+        &mut self,
+        l4: &[u8],
+        src_ip: Ipv4Addr,
+        dst_ip: Ipv4Addr,
+        ts_ms: u64,
+    ) -> Option<Event> {
+        let attempt = self.observe_tcp_segment(l4, src_ip, dst_ip, ts_ms);
+        let mut event = self.parse_tcp_segment(l4, src_ip, dst_ip, ts_ms)?;
+        if let Some(attempt) = attempt {
+            mark_retransmission(&mut event, attempt);
+        }
+        Some(event)
+    }
+
+    fn observe_tcp_segment(&mut self, l4: &[u8], src_ip: Ipv4Addr, dst_ip: Ipv4Addr, ts_ms: u64) -> Option<u32> {
+        let sport = u16_at(l4, 0)?;
+        let dport = u16_at(l4, 2)?;
+        let seq = u32_at(l4, 4)?;
+        let data_offset = (*l4.get(12)? >> 4) as usize * 4;
+        let flags = *l4.get(13)?;
+        let payload_len = l4.len().saturating_sub(data_offset);
+        self.retransmissions
+            .observe((src_ip, sport, dst_ip, dport), seq, flags, payload_len, ts_ms)
+    }
+
+    fn parse_tcp_segment(
         &mut self,
         l4: &[u8],
         src_ip: Ipv4Addr,

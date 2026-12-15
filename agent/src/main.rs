@@ -9,6 +9,9 @@ mod portal;
 mod reassembly;
 #[cfg(test)]
 mod reassembly_tests;
+mod retransmission;
+#[cfg(test)]
+mod retransmission_tests;
 
 use axum::{
     Json, Router,

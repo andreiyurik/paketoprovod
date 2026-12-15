@@ -201,3 +201,9 @@ test('req_obs_018_hello_fragment_is_not_a_hello_without_name_and_completed_hello
   assert.equal(summary.sites[0].name, 'example.org');
   assert.equal(summary.sites[0].hidden, false);
 });
+
+test('req_obs_020_retransmitted_client_hello_does_not_create_second_flow', () => {
+  const again = { ...hello('example.org', 5), fields: [...hello('example.org', 5).fields, f('attempt', '2')] };
+  const summary = summarizeObserver([hello('example.org', 1), again]);
+  assert.equal(summary.sites.length, 1);
+});

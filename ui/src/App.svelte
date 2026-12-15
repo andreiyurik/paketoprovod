@@ -345,18 +345,19 @@
             {@const event = item.event}
             {@const y = item.y + 22}
             {@const x1 = columnX(event.from)}
+            {@const retx = event.dropped || Number(event.fields.find((f) => f.name === 'attempt')?.value) > 1}
             {@const x2 = event.dropped ? x1 + (columnX(event.to) - x1) * 0.6 : columnX(event.to)}
             {@const text = labelOf(event, item.step, x1, x2)}
             <g
               class="packet"
               class:active={selected?.id === event.id}
-              class:dropped={event.dropped}
+              class:dropped={retx}
               class:focus={isFocused(event)}
               role="button"
               tabindex="0"
               data-id={event.id}
               aria-pressed={selected?.id === event.id}
-              aria-label="{event.proto}{event.dropped ? ' потерян' : ''}: {event.label}"
+              aria-label="{event.proto}{retx ? ' повтор' : ''}: {event.label}"
               onclick={() => select(event.id)}
               onkeydown={(k) => onPacketKey(k, event.id)}>
               <text x="4" y={y + 4} class="clock">{clockText(event.ts_ms)}</text>
@@ -366,9 +367,9 @@
                 {x2}
                 y1={y}
                 y2={y}
-                style="stroke:{event.dropped ? 'var(--c-drop)' : color(event.proto)}"
+                style="stroke:{retx ? 'var(--c-drop)' : color(event.proto)}"
                 stroke-width="2.5"
-                pathLength={event.dropped ? undefined : 1}
+                pathLength={retx ? undefined : 1}
                 marker-end={event.dropped ? undefined : `url(#arrow-${event.proto})`} />
               {#if event.dropped}
                 <text x={x2 + (x2 >= x1 ? 10 : -10)} y={y + 5} text-anchor="middle" class="cross">✕</text>
@@ -378,7 +379,7 @@
                 y={y - 7}
                 text-anchor="middle"
                 class="packet-label"
-                style="fill:{event.dropped ? 'var(--c-drop)' : color(event.proto)}">
+                style="fill:{retx ? 'var(--c-drop)' : color(event.proto)}">
                 {text.text}<title>{text.full}</title>
               </text>
             </g>
