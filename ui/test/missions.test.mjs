@@ -1,16 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MISSIONS } from '../src/missions.js';
+import { KINDS } from '../src/kinds.js';
 
 const f = (name, value) => ({ name, value });
 const step = (missionId, index) => MISSIONS.find((m) => m.id === missionId).steps[index];
 const idle = { mode: 'passive', chaos: { delay: 0, jitter: 0, loss: 0 } };
 const lossy = { mode: 'passive', chaos: { delay: 200, jitter: 100, loss: 20 } };
 const mitm = { mode: 'mitm', chaos: { delay: 0, jitter: 0, loss: 0 } };
-const dropped = (ts) => ({ proto: 'TCP', label: 'SYN', ts_ms: ts, dropped: true, fields: [f('flags', 'SYN')] });
-const fresh = (ts) => ({ proto: 'DNS', label: 'example.org A?', ts_ms: ts, fields: [f('qname', 'example.org')] });
+const dropped = (ts) => ({ proto: 'TCP', kind: KINDS.TCP_SYN, label: 'SYN', ts_ms: ts, dropped: true, fields: [f('flags', 'SYN')] });
+const fresh = (ts) => ({ proto: 'DNS', kind: KINDS.DNS_QUERY, label: 'example.org A?', ts_ms: ts, fields: [f('qname', 'example.org')] });
 const cert = (issuer, ts) => ({
   proto: 'TLS',
+  kind: KINDS.TLS_CERTIFICATE,
   label: `Certificate: bank.test ← ${issuer}`,
   ts_ms: ts,
   fields: [f('cert_issuer', issuer)]

@@ -1,4 +1,5 @@
 import { MISSIONS } from '../src/missions.js';
+import { eventMatchesFocus } from '../src/kinds.js';
 import { assertSimulated } from './e2eGuard.mjs';
 
 const BASE = (process.argv[2] ?? process.env.AGENT_URL ?? 'http://127.0.0.1:8096').replace(/\/$/, '');
@@ -62,7 +63,7 @@ const allFields = (event) => [
 const answersOf = (value) => (Array.isArray(value) ? value : value == null ? [] : [value]).map(String).filter((v) => v.trim() !== '');
 
 function locate(value, focus) {
-  const preferred = focus ? events.filter((e) => e.proto === focus.proto && e.label.includes(focus.text)) : [];
+  const preferred = focus ? events.filter((e) => eventMatchesFocus(e, focus)) : [];
   for (let i = preferred.length - 1; i >= 0; i--) {
     const event = preferred[i];
     const hit = allFields(event).find((f) => String(f.value) === value) ?? allFields(event).find((f) => String(f.value).includes(value));
@@ -101,7 +102,7 @@ function extractHintFields(step) {
 }
 
 function focusMatches(focus) {
-  return seen.filter((e) => e.proto === focus.proto && e.label.includes(focus.text));
+  return seen.filter((e) => eventMatchesFocus(e, focus));
 }
 
 function checkFocusAndHints(mission, index, step) {

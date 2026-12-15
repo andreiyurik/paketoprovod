@@ -1,3 +1,4 @@
+use crate::kind::Kind;
 use crate::reassembly::{Buffered, FlowKey, StreamTable};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -22,6 +23,7 @@ pub struct Layer {
 pub struct Event {
     pub ts_ms: u64,
     pub proto: &'static str,
+    pub kind: Kind,
     pub src: String,
     pub dst: String,
     pub label: String,
@@ -153,28 +155,33 @@ fn parse_arp(p: &[u8], ts_ms: u64) -> Option<Event> {
     let target_mac = mac_string(p.get(18..24)?);
     let target_ip = ipv4_at(p, 24)?;
     let src = host_label(sender_ip, &sender_mac);
-    let (dst, label) = match op {
+    let (dst, label, kind) = match op {
         1 if sender_ip.is_unspecified() => (
             "broadcast".to_string(),
             format!("ARP probe: is {target_ip} taken?"),
+            Kind::ArpProbe,
         ),
         1 if sender_ip == target_ip => (
             "broadcast".to_string(),
             format!("ARP announce: {sender_ip} is at {sender_mac}"),
+            Kind::ArpAnnounce,
         ),
         1 => (
             "broadcast".to_string(),
             format!("Who has {target_ip}? Tell {sender_ip}"),
+            Kind::ArpRequest,
         ),
         2 => (
             host_label(target_ip, &target_mac),
             format!("{sender_ip} is at {sender_mac}"),
+            Kind::ArpReply,
         ),
         _ => return None,
     };
     Some(Event {
         ts_ms,
         proto: "ARP",
+        kind,
         src,
         dst,
         label,
@@ -278,6 +285,13 @@ fn parse_dhcp(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
     if let Some(v) = param_list {
         fields.push(field("option55_fingerprint", v));
     }
+    let kind = match msg_type {
+        1 => Kind::DhcpDiscover,
+        2 => Kind::DhcpOffer,
+        3 => Kind::DhcpRequest,
+        5 => Kind::DhcpAck,
+        _ => Kind::DhcpOther,
+    };
     let label = if yiaddr.is_unspecified() {
         format!("DHCP {name}")
     } else {
@@ -286,6 +300,7 @@ fn parse_dhcp(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
     Some(Event {
         ts_ms,
         proto: "DHCP",
+        kind,
         src,
         dst,
         label,
@@ -339,14 +354,14 @@ fn parse_dns(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
             pos = rdata_at + rdlen;
         }
     }
-    let label = if !is_response {
-        format!("{qname} {qtype}?")
+    let (label, kind) = if !is_response {
+        (format!("{qname} {qtype}?"), Kind::DnsQuery)
     } else if rcode == 3 {
-        format!("{qname} NXDOMAIN")
+        (format!("{qname} NXDOMAIN"), Kind::DnsNxdomain)
     } else if rendered.is_empty() {
-        format!("{qname} {qtype}: no answers")
+        (format!("{qname} {qtype}: no answers"), Kind::DnsAnswer)
     } else {
-        format!("{qname} → {}", rendered.join(", "))
+        (format!("{qname} → {}", rendered.join(", ")), Kind::DnsAnswer)
     };
     let mut fields = vec![
         field("id", format!("{id:#06x}")),
@@ -360,6 +375,7 @@ fn parse_dns(d: &[u8], src: String, dst: String, ts_ms: u64) -> Option<Event> {
     Some(Event {
         ts_ms,
         proto: "DNS",
+        kind,
         src,
         dst,
         label,
@@ -374,14 +390,15 @@ fn parse_icmp(l4: &[u8], src_ip: Ipv4Addr, dst_ip: Ipv4Addr, ts_ms: u64) -> Opti
     let kind = *l4.first()?;
     let id = u16_at(l4, 4)?;
     let seq = u16_at(l4, 6)?;
-    let label = match kind {
-        8 => format!("Echo request (ping) → {dst_ip}"),
-        0 => format!("Echo reply от {src_ip}"),
+    let (label, event_kind) = match kind {
+        8 => (format!("Echo request (ping) → {dst_ip}"), Kind::IcmpEchoRequest),
+        0 => (format!("Echo reply от {src_ip}"), Kind::IcmpEchoReply),
         _ => return None,
     };
     Some(Event {
         ts_ms,
         proto: "ICMP",
+        kind: event_kind,
         src: src_ip.to_string(),
         dst: dst_ip.to_string(),
         label,
@@ -723,21 +740,21 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
         return None;
     }
     let mut fields = base;
-    let (label, kind): (String, &str) = match record {
+    let (label, stage, event_kind): (String, &str, Kind) = match record {
         0x16 => {
             let hs = data.get(5..)?;
             let hs_type = *hs.first()?;
             let msg_len = u24_at(hs, 1)?;
-            let (fragment_of, stage) = match hs_type {
-                1 if hs.len() < 4 + msg_len => ("ClientHello", TLS_FRAGMENT_STAGES[0]),
-                2 if hs.len() < 4 + msg_len => ("ServerHello", TLS_FRAGMENT_STAGES[0]),
-                11 if !certificate_message_complete(hs) => ("Certificate", TLS_FRAGMENT_STAGES[1]),
-                _ => ("", ""),
+            let (fragment_of, stage, fragment_kind) = match hs_type {
+                1 if hs.len() < 4 + msg_len => ("ClientHello", TLS_FRAGMENT_STAGES[0], Kind::TlsClientHelloFragment),
+                2 if hs.len() < 4 + msg_len => ("ServerHello", TLS_FRAGMENT_STAGES[0], Kind::TlsServerHelloFragment),
+                11 if !certificate_message_complete(hs) => ("Certificate", TLS_FRAGMENT_STAGES[1], Kind::TlsCertificateFragment),
+                _ => ("", "", Kind::TlsAlert),
             };
             if !fragment_of.is_empty() {
                 fields.push(field("tls_stage", stage));
                 let label = format!("Начало {fragment_of}: продолжение в следующем сегменте");
-                return Some(tls_event(label, fields, src, dst, ts_ms));
+                return Some(tls_event(label, fragment_kind, fields, src, dst, ts_ms));
             }
             let version = u16_at(hs, 4)?;
             let mut pos = 38;
@@ -774,7 +791,7 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
                     if let Some(first) = ciphers.first() {
                         fields.push(field("cipher_first", tls_cipher_name(*first)));
                     }
-                    (format!("ClientHello → {sni}"), "hello")
+                    (format!("ClientHello → {sni}"), "hello", Kind::TlsClientHello)
                 }
                 2 => {
                     let cipher = u16_at(hs, pos)?;
@@ -800,7 +817,7 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
                         fields.push(field("cert_issuer", &issuer));
                         label = format!("{label} + Certificate: {subject} ← {issuer}");
                     }
-                    (label, "hello")
+                    (label, "hello", Kind::TlsServerHello)
                 }
                 11 => {
                     let names = common_names(hs);
@@ -808,26 +825,27 @@ fn parse_tls(data: &[u8], base: Vec<Field>, src: &str, dst: &str, ts_ms: u64) ->
                     let subject = names.get(1).cloned().unwrap_or_else(|| "—".to_string());
                     fields.push(field("cert_subject", &subject));
                     fields.push(field("cert_issuer", &issuer));
-                    (format!("Certificate: {subject} ← {issuer}"), "cert")
+                    (format!("Certificate: {subject} ← {issuer}"), "cert", Kind::TlsCertificate)
                 }
                 _ => return None,
             }
         }
         0x17 => {
             fields.push(field("encrypted_bytes", record_len));
-            (format!("Application Data 🔒 {record_len} Б"), "data")
+            (format!("Application Data 🔒 {record_len} Б"), "data", Kind::TlsApplicationData)
         }
-        0x15 => ("Alert".to_string(), "alert"),
+        0x15 => ("Alert".to_string(), "alert", Kind::TlsAlert),
         _ => return None,
     };
-    fields.push(field("tls_stage", kind));
-    Some(tls_event(label, fields, src, dst, ts_ms))
+    fields.push(field("tls_stage", stage));
+    Some(tls_event(label, event_kind, fields, src, dst, ts_ms))
 }
 
-fn tls_event(label: String, fields: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -> Event {
+fn tls_event(label: String, kind: Kind, fields: Vec<Field>, src: &str, dst: &str, ts_ms: u64) -> Event {
     Event {
         ts_ms,
         proto: "TLS",
+        kind,
         src: src.to_string(),
         dst: dst.to_string(),
         label,
@@ -870,7 +888,9 @@ fn parse_http(
     };
     let mut fields = base;
     let label;
+    let kind;
     if first.starts_with("HTTP/1.") {
+        kind = if headers_complete { Kind::HttpResponse } else { Kind::HttpResponseFragment };
         let status = first.split_once(' ')?.1.to_string();
         fields.push(field("status", &status));
         if let Some(t) = header("content-type") {
@@ -884,6 +904,7 @@ fn parse_http(
         if !matches!(method, "GET" | "POST" | "PUT" | "DELETE" | "HEAD" | "OPTIONS") || !parts.next()?.starts_with("HTTP/1.") {
             return None;
         }
+        kind = if headers_complete { Kind::HttpRequest } else { Kind::HttpRequestFragment };
         fields.push(field("method", method));
         fields.push(field("path", path));
         if let Some(host) = header("host") {
@@ -900,6 +921,7 @@ fn parse_http(
     Some(Event {
         ts_ms,
         proto: "HTTP",
+        kind,
         src: src.to_string(),
         dst: dst.to_string(),
         label,
@@ -918,11 +940,7 @@ impl Parser {
 }
 
 fn is_fragment(event: &Event) -> bool {
-    event.label.ends_with(HTTP_FRAGMENT_SUFFIX)
-        || event
-            .fields
-            .iter()
-            .any(|f| f.name == "tls_stage" && TLS_FRAGMENT_STAGES.contains(&f.value.as_str()))
+    event.kind.is_fragment()
 }
 
 fn server_hello_negotiated_tls13(buf: &[u8]) -> bool {
@@ -1021,7 +1039,7 @@ fn completed_event(
         base.push(field("cert_subject", &subject));
         base.push(field("cert_issuer", &issuer));
         base.push(field("tls_stage", "cert"));
-        tls_event(format!("Certificate: {subject} ← {issuer}"), base, src, dst, ts_ms)
+        tls_event(format!("Certificate: {subject} ← {issuer}"), Kind::TlsCertificate, base, src, dst, ts_ms)
     } else {
         parse_tls(buf, base.clone(), src, dst, ts_ms).or_else(|| parse_http(buf, base, srcdst, ts_ms, true))?
     };
@@ -1051,6 +1069,7 @@ fn continuation_event(kind: &'static str, base: Vec<Field>, key: FlowKey, (src, 
     Event {
         ts_ms,
         proto: "TCP",
+        kind: Kind::TcpContinuation,
         src: src.to_string(),
         dst: dst.to_string(),
         label: format!("Продолжение {kind} :{}→:{}", key.1, key.3),
@@ -1238,6 +1257,17 @@ impl Parser {
         .map(|(_, n)| *n)
         .collect();
         let flag_text = names.join("+");
+        let kind = if syn && ack_flag && !fin && !rst {
+            Kind::TcpSynAck
+        } else if syn {
+            Kind::TcpSyn
+        } else if fin {
+            Kind::TcpFin
+        } else if rst {
+            Kind::TcpRst
+        } else {
+            Kind::TcpHandshakeAck
+        };
         let mut fields = vec![
             field("flags", &flag_text),
             field("src_port", sport),
@@ -1255,6 +1285,7 @@ impl Parser {
         Some(Event {
             ts_ms,
             proto: "TCP",
+            kind,
             src: src_ip.to_string(),
             dst: dst_ip.to_string(),
             label: format!("{flag_text} :{sport}→:{dport}"),

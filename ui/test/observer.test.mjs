@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { summarizeObserver } from '../src/observer.js';
+import { KINDS } from '../src/kinds.js';
 
 const f = (name, value) => ({ name, value });
 const flow = (srcIp, srcPort, dstIp, dstPort) => [
   { name: 'IPv4', fields: [f('src_ip', srcIp), f('dst_ip', dstIp)] },
   { name: 'TCP', fields: [f('src_port', srcPort), f('dst_port', dstPort)] }
 ];
-const dnsQuery = (name, ts) => ({ proto: 'DNS', label: `${name} A?`, ts_ms: ts, fields: [f('qname', name)] });
+const dnsQuery = (name, ts) => ({ proto: 'DNS', kind: KINDS.DNS_QUERY, label: `${name} A?`, ts_ms: ts, fields: [f('qname', name)] });
 const hello = (name, ts, srcPort = '51514') => ({
   proto: 'TLS',
+  kind: KINDS.TLS_CLIENT_HELLO,
   label: `ClientHello → ${name}`,
   ts_ms: ts,
   fields: [f('sni', name), f('tls_version', 'TLS 1.3'), f('tls_stage', 'hello')],
@@ -17,6 +19,7 @@ const hello = (name, ts, srcPort = '51514') => ({
 });
 const serverHello = (version, ts) => ({
   proto: 'TLS',
+  kind: KINDS.TLS_SERVER_HELLO,
   label: `ServerHello (${version})`,
   ts_ms: ts,
   fields: [f('tls_version', version), f('cipher', 'TLS_AES_256_GCM_SHA384'), f('tls_stage', 'hello')],
@@ -24,6 +27,7 @@ const serverHello = (version, ts) => ({
 });
 const data = (bytes, ts, dstPort = '51514') => ({
   proto: 'TLS',
+  kind: KINDS.TLS_APPLICATION_DATA,
   label: `Application Data 🔒 ${bytes} Б`,
   ts_ms: ts,
   fields: [f('encrypted_bytes', String(bytes)), f('tls_stage', 'data')],
@@ -31,6 +35,7 @@ const data = (bytes, ts, dstPort = '51514') => ({
 });
 const cert = (issuer, ts) => ({
   proto: 'TLS',
+  kind: KINDS.TLS_CERTIFICATE,
   label: 'Certificate',
   ts_ms: ts,
   fields: [f('cert_issuer', issuer), f('cert_subject', 'example.org'), f('tls_stage', 'cert')],
@@ -38,6 +43,7 @@ const cert = (issuer, ts) => ({
 });
 const post = (body) => ({
   proto: 'HTTP',
+  kind: KINDS.HTTP_REQUEST,
   label: 'HTTP POST /login',
   ts_ms: 5,
   fields: [f('method', 'POST'), f('path', '/login'), f('host', 'school-portal.test'), f('cookie', 'sid=abc'), f('body', body)]
@@ -56,7 +62,7 @@ test('req_obs_002_dns_questions_counted_with_first_time', () => {
   const summary = summarizeObserver([
     dnsQuery('example.org', 10),
     dnsQuery('example.org', 20),
-    { proto: 'DNS', label: 'example.org → A 1.2.3.4', ts_ms: 15, fields: [f('qname', 'example.org')] }
+    { proto: 'DNS', kind: KINDS.DNS_ANSWER, label: 'example.org → A 1.2.3.4', ts_ms: 15, fields: [f('qname', 'example.org')] }
   ]);
   assert.deepEqual(summary.dns, [{ name: 'example.org', count: 2, firstTs: 10 }]);
   assert.equal(summary.empty, false);
@@ -103,7 +109,7 @@ test('req_obs_007_trusted_issuer_is_not_mitm', () => {
 });
 
 test('req_obs_008_data_without_flow_layers_is_not_attributed', () => {
-  const orphan = { proto: 'TLS', label: 'Application Data', ts_ms: 3, fields: [f('encrypted_bytes', '50'), f('tls_stage', 'data')] };
+  const orphan = { proto: 'TLS', kind: KINDS.TLS_APPLICATION_DATA, label: 'Application Data', ts_ms: 3, fields: [f('encrypted_bytes', '50'), f('tls_stage', 'data')] };
   const summary = summarizeObserver([hello('example.org', 1), orphan]);
   assert.equal(summary.sites[0].dataPackets, 0);
 });
@@ -175,6 +181,7 @@ test('req_obs_017_unnamed_flows_stay_separate_per_ip', () => {
 
 const helloFragment = (ts) => ({
   proto: 'TLS',
+  kind: KINDS.TLS_CLIENT_HELLO_FRAGMENT,
   label: 'Начало ClientHello: продолжение в следующем сегменте',
   ts_ms: ts,
   fields: [f('tls_stage', 'hello_fragment')],

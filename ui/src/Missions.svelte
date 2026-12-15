@@ -3,6 +3,7 @@
   import { settings, task } from './settings.svelte.js';
   import { progress, currentStep, isDone, isEarned, advance, resetMission, resetAll } from './progress.svelte.js';
   import { evictedOnly } from './pins.js';
+  import { eventMatchesFocus } from './kinds.js';
   import { rankFor, earnedCount, nextMissionId } from './rank.js';
 
   let { events, live, pinned, lab, onfocus, onopen } = $props();
@@ -27,7 +28,7 @@
 
   const options = $derived(step?.kind === 'choice' ? step.options(events) : null);
 
-  const matchesFocus = (e) => !!step?.focus && e.proto === step.focus.proto && e.label.includes(step.focus.text);
+  const matchesFocus = (e) => eventMatchesFocus(e, step?.focus);
   const pinnedFocus = $derived.by(() => {
     if (!step?.focus || step.recent) return null;
     const old = evictedOnly(pinned, live).filter(matchesFocus);

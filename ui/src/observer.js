@@ -1,3 +1,4 @@
+import { isClientHello, isDnsQuery, isServerHello, isTlsData } from './kinds.js';
 const field = (event, name) => event.fields?.find((f) => f.name === name)?.value;
 const layerField = (event, layer, name) =>
   event.layers?.find((l) => l.name === layer)?.fields?.find((f) => f.name === name)?.value;
@@ -76,7 +77,7 @@ export function summarizeObserver(events, lab = null) {
   };
 
   for (const event of events) {
-    if (event.proto === 'DNS' && event.label?.endsWith('?')) {
+    if (isDnsQuery(event)) {
       const name = field(event, 'qname');
       if (!name) continue;
       const known = dnsByName.get(name);
@@ -86,8 +87,7 @@ export function summarizeObserver(events, lab = null) {
 
     if (event.proto === 'TLS') {
       const key = flowKey(event);
-      const stage = field(event, 'tls_stage');
-      if (event.label?.startsWith('ClientHello')) {
+      if (isClientHello(event)) {
         const sni = field(event, 'sni');
         const entry = newEntry(event, sni && sni !== NO_SNI ? sni : null);
         flows.push(entry);
@@ -100,10 +100,10 @@ export function summarizeObserver(events, lab = null) {
         mitmIssuer = issuer;
         if (entry) entry.mitm = true;
       }
-      if (entry && event.label?.startsWith('ServerHello')) {
+      if (entry && isServerHello(event)) {
         entry.negotiatedVersion = field(event, 'tls_version') ?? null;
       }
-      if (stage === 'data') {
+      if (isTlsData(event)) {
         if (entry) addData(entry, event);
         else {
           const ip = remoteIp(event);

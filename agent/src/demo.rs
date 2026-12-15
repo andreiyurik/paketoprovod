@@ -505,6 +505,7 @@ fn split_handshake_session(mitm: bool) -> Vec<(u64, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kind::Kind;
     use crate::parse::{Event, Parser};
 
     fn all_events() -> Vec<Event> {
@@ -654,6 +655,106 @@ mod tests {
         let ping = find(&events, "→ 10.77.0.150");
         assert_eq!(layer_field(ping, "IPv4", "dst_ip"), Some("10.77.0.150"));
         assert_eq!(layer_field(ping, "Ethernet", "dst_mac"), Some("ca:fe:00:00:00:02"));
+    }
+
+    fn expected_kind(event: &Event) -> Kind {
+        let label = event.label.as_str();
+        match event.proto {
+            "ARP" if label.starts_with("ARP probe") => Kind::ArpProbe,
+            "ARP" if label.starts_with("ARP announce") => Kind::ArpAnnounce,
+            "ARP" if label.starts_with("Who has") => Kind::ArpRequest,
+            "ARP" => Kind::ArpReply,
+            "DHCP" if label.starts_with("DHCP DISCOVER") => Kind::DhcpDiscover,
+            "DHCP" if label.starts_with("DHCP OFFER") => Kind::DhcpOffer,
+            "DHCP" if label.starts_with("DHCP REQUEST") => Kind::DhcpRequest,
+            "DHCP" if label.starts_with("DHCP ACK") => Kind::DhcpAck,
+            "DNS" if label.ends_with('?') => Kind::DnsQuery,
+            "DNS" => Kind::DnsAnswer,
+            "ICMP" if label.starts_with("Echo request") => Kind::IcmpEchoRequest,
+            "ICMP" => Kind::IcmpEchoReply,
+            "TCP" if label.starts_with("Продолжение") => Kind::TcpContinuation,
+            "TCP" if label.starts_with("SYN+ACK") => Kind::TcpSynAck,
+            "TCP" if label.starts_with("SYN") => Kind::TcpSyn,
+            "TCP" if label.starts_with("FIN") => Kind::TcpFin,
+            "TCP" if label.starts_with("RST") => Kind::TcpRst,
+            "TCP" => Kind::TcpHandshakeAck,
+            "HTTP" if label.starts_with("HTTP/") || label.starts_with(char::is_numeric) => Kind::HttpResponse,
+            "HTTP" => Kind::HttpRequest,
+            "TLS" if label.starts_with("Начало ClientHello") => Kind::TlsClientHelloFragment,
+            "TLS" if label.starts_with("Начало ServerHello") => Kind::TlsServerHelloFragment,
+            "TLS" if label.starts_with("Начало Certificate") => Kind::TlsCertificateFragment,
+            "TLS" if label.starts_with("ClientHello") => Kind::TlsClientHello,
+            "TLS" if label.starts_with("ServerHello") => Kind::TlsServerHello,
+            "TLS" if label.starts_with("Certificate") => Kind::TlsCertificate,
+            "TLS" if label.starts_with("Application Data") => Kind::TlsApplicationData,
+            "TLS" => Kind::TlsAlert,
+            other => panic!("unexpected proto {other}"),
+        }
+    }
+
+    fn scenario_events(mitm: bool) -> Vec<Event> {
+        let mut parser = Parser::default();
+        scenario(mitm)
+            .iter()
+            .filter_map(|(_, frame)| parser.parse(frame, 0))
+            .collect()
+    }
+
+    #[test]
+    fn req_kind_003_every_demo_event_gets_the_expected_kind() {
+        for mitm in [false, true] {
+            for event in scenario_events(mitm) {
+                assert_eq!(event.kind, expected_kind(&event), "{} {}", event.proto, event.label);
+            }
+        }
+    }
+
+    #[test]
+    fn req_kind_004_demo_exercises_every_sample_kind_without_other_kinds() {
+        let seen: std::collections::HashSet<Kind> = [false, true]
+            .into_iter()
+            .flat_map(scenario_events)
+            .map(|e| e.kind)
+            .collect();
+        for kind in [
+            Kind::ArpRequest,
+            Kind::ArpReply,
+            Kind::ArpProbe,
+            Kind::ArpAnnounce,
+            Kind::DhcpDiscover,
+            Kind::DhcpOffer,
+            Kind::DhcpRequest,
+            Kind::DhcpAck,
+            Kind::DnsQuery,
+            Kind::DnsAnswer,
+            Kind::IcmpEchoRequest,
+            Kind::IcmpEchoReply,
+            Kind::TcpSyn,
+            Kind::TcpSynAck,
+            Kind::TcpHandshakeAck,
+            Kind::TcpFin,
+            Kind::TcpContinuation,
+            Kind::HttpRequest,
+            Kind::HttpResponse,
+            Kind::TlsClientHello,
+            Kind::TlsClientHelloFragment,
+            Kind::TlsServerHello,
+            Kind::TlsCertificate,
+            Kind::TlsApplicationData,
+        ] {
+            assert!(seen.contains(&kind), "{kind:?} missing from demo");
+        }
+        assert!(seen.iter().all(|k| Kind::ALL.contains(k)));
+    }
+
+    #[test]
+    fn req_kind_005_serialized_event_always_carries_kind() {
+        for event in scenario_events(false) {
+            let json = serde_json::to_value(&event).unwrap();
+            let kind = json["kind"].as_str().unwrap();
+            assert!(!kind.is_empty());
+            assert_eq!(json["kind"], serde_json::to_value(event.kind).unwrap());
+        }
     }
 
     #[test]

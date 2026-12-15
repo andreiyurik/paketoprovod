@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPins, combine, evictedOnly, KIND_CAPS, TOTAL_CAP } from '../src/pins.js';
 import { MISSIONS, eventsForStep } from '../src/missions.js';
+import { KINDS } from '../src/kinds.js';
 
 const f = (name, value) => ({ name, value });
 const LIVE_SIZE = 600;
@@ -14,11 +15,13 @@ const mitm = { mode: 'mitm', chaos: { delay: 0, jitter: 0, loss: 0 } };
 
 const dhcp = (message, extra = []) => ({
   proto: 'DHCP',
+  kind: KINDS[`DHCP_${message}`] ?? KINDS.DHCP_OTHER,
   label: `DHCP ${message}`,
   fields: [f('message', message), f('client_mac', CLIENT_MAC), ...extra]
 });
 const ack = (mac = CLIENT_MAC, ip = '10.77.0.101') => ({
   proto: 'DHCP',
+  kind: KINDS.DHCP_ACK,
   label: 'DHCP ACK',
   fields: [
     f('message', 'ACK'),
@@ -31,6 +34,7 @@ const ack = (mac = CLIENT_MAC, ip = '10.77.0.101') => ({
 });
 const ping = (ip, mac) => ({
   proto: 'ICMP',
+  kind: KINDS.ICMP_ECHO_REQUEST,
   label: `Echo request → ${ip}`,
   fields: [f('type', 'echo request')],
   layers: [
@@ -38,21 +42,23 @@ const ping = (ip, mac) => ({
     { name: 'IPv4', fields: [f('dst_ip', ip)] }
   ]
 });
-const dnsQ = (name) => ({ proto: 'DNS', label: `${name} A?`, fields: [f('qname', name)] });
-const dnsA = (name, ip) => ({ proto: 'DNS', label: `${name} → ${ip}`, fields: [f('qname', name), f('answer', `A ${ip}`)] });
-const hello = (sni) => ({ proto: 'TLS', label: `ClientHello → ${sni}`, fields: [f('sni', sni), f('tls_stage', 'hello')] });
+const dnsQ = (name) => ({ proto: 'DNS', kind: KINDS.DNS_QUERY, label: `${name} A?`, fields: [f('qname', name)] });
+const dnsA = (name, ip) => ({ proto: 'DNS', kind: KINDS.DNS_ANSWER, label: `${name} → ${ip}`, fields: [f('qname', name), f('answer', `A ${ip}`)] });
+const hello = (sni) => ({ proto: 'TLS', kind: KINDS.TLS_CLIENT_HELLO, label: `ClientHello → ${sni}`, fields: [f('sni', sni), f('tls_stage', 'hello')] });
 const serverHello = (version) => ({
   proto: 'TLS',
+  kind: KINDS.TLS_SERVER_HELLO,
   label: `ServerHello (${version})`,
   fields: [f('tls_version', version), f('tls_stage', 'hello')]
 });
-const cert = (issuer) => ({ proto: 'TLS', label: `Certificate: bank.test ← ${issuer}`, fields: [f('cert_issuer', issuer)] });
+const cert = (issuer) => ({ proto: 'TLS', kind: KINDS.TLS_CERTIFICATE, label: `Certificate: bank.test ← ${issuer}`, fields: [f('cert_issuer', issuer)] });
 const appData = (bytes) => ({
   proto: 'TLS',
+  kind: KINDS.TLS_APPLICATION_DATA,
   label: `Application Data 🔒 ${bytes} Б`,
   fields: [f('encrypted_bytes', String(bytes)), f('tls_stage', 'data')]
 });
-const noise = (n) => ({ proto: 'TCP', label: `ACK ${n}`, fields: [f('flags', 'ACK'), f('seq', String(n))] });
+const noise = (n) => ({ proto: 'TCP', kind: KINDS.TCP_HANDSHAKE_ACK, label: `ACK ${n}`, fields: [f('flags', 'ACK'), f('seq', String(n))] });
 
 const scenario = () => [
   dhcp('DISCOVER', [f('hostname', 'phone')]),
@@ -61,9 +67,10 @@ const scenario = () => [
   ack(),
   ack('aa:bb:cc:00:00:02', '10.77.0.102'),
   ack(CLIENT_MAC, '10.77.0.103'),
-  { proto: 'ARP', label: 'Who has 10.77.0.1? Tell 10.77.0.101', fields: [f('operation', 'request'), f('sender_ip', '10.77.0.101')] },
+  { proto: 'ARP', kind: KINDS.ARP_REQUEST, label: 'Who has 10.77.0.1? Tell 10.77.0.101', fields: [f('operation', 'request'), f('sender_ip', '10.77.0.101')] },
   {
     proto: 'ARP',
+    kind: KINDS.ARP_REPLY,
     label: '10.77.0.1 is at 02:00:00:77:00:01',
     fields: [f('operation', 'reply'), f('sender_ip', '10.77.0.1'), f('sender_mac', GATEWAY_MAC)]
   },
@@ -73,6 +80,7 @@ const scenario = () => [
   dnsA('example.org', '93.184.216.34'),
   {
     proto: 'HTTP',
+    kind: KINDS.HTTP_REQUEST,
     label: 'POST /login',
     src: '10.77.0.101',
     dst: '93.184.216.34',
@@ -178,7 +186,7 @@ test('req_pin_005_every_text_and_choice_step_matches_ground_truth_after_2000_unr
 
 test('req_pin_006_stale_pinned_drops_do_not_satisfy_badlink_step', () => {
   const step = MISSIONS.find((m) => m.id === 'badlink').steps[1];
-  const s = session([{ proto: 'TCP', label: 'SYN', dropped: true, fields: [f('flags', 'SYN')] }]);
+  const s = session([{ proto: 'TCP', kind: KINDS.TCP_SYN, label: 'SYN', dropped: true, fields: [f('flags', 'SYN')] }]);
   const known = withFlood(s, 3000);
   assert.equal(step.done(known, lossy), false);
   assert.equal(step.done(eventsForStep(step, s.live, known), lossy), false);
@@ -194,29 +202,29 @@ test('req_pin_007_pinned_lab_ca_cert_does_not_satisfy_forgedcert_mitm_step', () 
 
 test('req_pin_008_ack_is_not_evicted_by_dhcp_mac_flood', () => {
   const s = session([ack()]);
-  for (let i = 0; i < 1000; i++) s.push({ proto: 'DHCP', label: 'DHCP DISCOVER', fields: [f('message', 'DISCOVER'), f('client_mac', `mac-${i}`)] });
+  for (let i = 0; i < 1000; i++) s.push({ proto: 'DHCP', kind: KINDS.DHCP_DISCOVER, label: 'DHCP DISCOVER', fields: [f('message', 'DISCOVER'), f('client_mac', `mac-${i}`)] });
   assert.ok(s.pins.list().some((e) => e.label === 'DHCP ACK'));
   assert.ok(s.pins.size() <= TOTAL_CAP);
 });
 
 test('req_pin_009_oversized_keys_are_clipped', () => {
   const pins = createPins();
-  pins.add({ id: 1, proto: 'DNS', label: 'x A?', fields: [f('qname', 'a'.repeat(100000))] });
-  pins.add({ id: 2, proto: 'DNS', label: 'x A?', fields: [f('qname', `${'a'.repeat(100000)}b`)] });
+  pins.add({ id: 1, proto: 'DNS', kind: KINDS.DNS_QUERY, label: 'x A?', fields: [f('qname', 'a'.repeat(100000))] });
+  pins.add({ id: 2, proto: 'DNS', kind: KINDS.DNS_QUERY, label: 'x A?', fields: [f('qname', `${'a'.repeat(100000)}b`)] });
   assert.equal(pins.size(), 1);
 });
 
 test('req_pin_010_forged_arp_replies_do_not_evict_gateway_arp_reply', () => {
-  const s = session([ack(), { proto: 'ARP', label: '10.77.0.1 is at gw', fields: [f('operation', 'reply'), f('sender_ip', '10.77.0.1'), f('sender_mac', GATEWAY_MAC)] }]);
+  const s = session([ack(), { proto: 'ARP', kind: KINDS.ARP_REPLY, label: '10.77.0.1 is at gw', fields: [f('operation', 'reply'), f('sender_ip', '10.77.0.1'), f('sender_mac', GATEWAY_MAC)] }]);
   for (let i = 0; i < 100; i++) {
-    s.push({ proto: 'ARP', label: `fake ${i}`, fields: [f('operation', 'reply'), f('sender_ip', `10.77.1.${i}`), f('sender_mac', `de:ad:00:00:00:${i}`)] });
+    s.push({ proto: 'ARP', kind: KINDS.ARP_REPLY, label: `fake ${i}`, fields: [f('operation', 'reply'), f('sender_ip', `10.77.1.${i}`), f('sender_mac', `de:ad:00:00:00:${i}`)] });
   }
   assert.ok(s.pins.list().some((e) => e.label === '10.77.0.1 is at gw'));
   assert.ok(s.pins.list().filter((e) => e.proto === 'ARP' && e.fields.some((x) => x.value === 'reply')).length <= KIND_CAPS.arpReply);
 });
 
 test('req_pin_011_forged_dhcp_acks_keep_gateway_arp_reply_and_newest_ack', () => {
-  const s = session([ack(), { proto: 'ARP', label: '10.77.0.1 is at gw', fields: [f('operation', 'reply'), f('sender_ip', '10.77.0.1'), f('sender_mac', GATEWAY_MAC)] }]);
+  const s = session([ack(), { proto: 'ARP', kind: KINDS.ARP_REPLY, label: '10.77.0.1 is at gw', fields: [f('operation', 'reply'), f('sender_ip', '10.77.0.1'), f('sender_mac', GATEWAY_MAC)] }]);
   for (let i = 0; i < 100; i++) s.push(ack(`de:ad:00:00:00:${i}`, `10.77.2.${i}`));
   const pinned = s.pins.list();
   assert.ok(pinned.some((e) => e.label === '10.77.0.1 is at gw'));
